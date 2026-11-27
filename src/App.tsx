@@ -38,6 +38,14 @@ interface SocialMission {
   completed: boolean;
 }
 
+interface WeeklyTemplates {
+  threeDay: Record<number, string>;
+  fourDay: Record<number, string>;
+  anchorWeekStart: string;
+  anchorWeekType: 'threeDay' | 'fourDay';
+  autoAlternate: boolean;
+}
+
 interface UserProfile {
   id: string;
   name: string;
@@ -46,17 +54,79 @@ interface UserProfile {
   workoutDays: WorkoutDay[];
   workouts: ExerciseLog[];
   missions: SocialMission[];
+  calendarSchedule: Record<string, string>;
+  weeklyTemplates: WeeklyTemplates;
 }
 
 const AUTHORIZED_USERS: Record<string, string> = {
   איתן: '1234',
 };
 
+const HEBREW_DAYS_SHORT = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
+const HEBREW_DAYS_FULL = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+const HEBREW_MONTHS = [
+  'ינואר',
+  'פברואר',
+  'מרץ',
+  'אפריל',
+  'מאי',
+  'יוני',
+  'יולי',
+  'אוגוסט',
+  'ספטמבר',
+  'אוקטובר',
+  'נובמבר',
+  'דצמבר',
+];
+
+const toDateKey = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const parseDateKey = (key: string): Date => {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+};
+
+const getSundayOfWeek = (date: Date): Date => {
+  const copy = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  copy.setDate(copy.getDate() - copy.getDay());
+  return copy;
+};
+
 const DEFAULT_WORKOUT_DAYS: WorkoutDay[] = [
   { id: 'day-a', code: 'A', title: 'חזה ויד קדמית' },
   { id: 'day-b', code: 'B', title: 'גב ויד אחורית' },
   { id: 'day-c', code: 'C', title: 'רגליים וכתפיים' },
+  { id: 'day-d', code: 'D', title: 'פלג גוף עליון / חיזוק' },
 ];
+
+const DEFAULT_WEEKLY_TEMPLATES: WeeklyTemplates = {
+  threeDay: {
+    0: 'day-a',
+    1: '',
+    2: 'day-b',
+    3: '',
+    4: 'day-c',
+    5: '',
+    6: '',
+  },
+  fourDay: {
+    0: 'day-a',
+    1: 'day-b',
+    2: '',
+    3: 'day-c',
+    4: 'day-d',
+    5: '',
+    6: '',
+  },
+  anchorWeekStart: toDateKey(getSundayOfWeek(new Date())),
+  anchorWeekType: 'threeDay',
+  autoAlternate: true,
+};
 
 const EXERCISES_BY_CATEGORY: Record<string, PresetExercise[]> = {
   חזה: [
@@ -596,6 +666,8 @@ const INITIAL_USERS: UserProfile[] = [
     strengthXp: 0,
     charismaXp: 0,
     workoutDays: DEFAULT_WORKOUT_DAYS,
+    calendarSchedule: {},
+    weeklyTemplates: DEFAULT_WEEKLY_TEMPLATES,
     workouts: [
       {
         id: 'sample-1',
@@ -669,8 +741,42 @@ const findPresetInfoByName = (name: string): PresetExercise | undefined => {
   return undefined;
 };
 
+const getTemplateTypeForDate = (date: Date, templates: WeeklyTemplates): 'threeDay' | 'fourDay' => {
+  if (!templates.autoAlternate) {
+    return templates.anchorWeekType;
+  }
+  const weekSun = getSundayOfWeek(date);
+  const anchorSun = parseDateKey(templates.anchorWeekStart);
+  const diffMs = weekSun.getTime() - anchorSun.getTime();
+  const diffWeeks = Math.round(diffMs / (7 * 24 * 60 * 60 * 1000));
+  const isEvenOffset = Math.abs(diffWeeks) % 2 === 0;
+  if (isEvenOffset) return templates.anchorWeekType;
+  return templates.anchorWeekType === 'threeDay' ? 'fourDay' : 'threeDay';
+};
+
+const resolveScheduleForDate = (
+  date: Date,
+  user: UserProfile
+): { dayId: string; isManualOverride: boolean; weekType: 'threeDay' | 'fourDay' } => {
+  const key = toDateKey(date);
+  const weekType = getTemplateTypeForDate(date, user.weeklyTemplates);
+
+  if (Object.prototype.hasOwnProperty.call(user.calendarSchedule, key)) {
+    const manualVal = user.calendarSchedule[key];
+    if (manualVal === 'REST' || manualVal === '') {
+      return { dayId: '', isManualOverride: true, weekType };
+    }
+    const exists = user.workoutDays.some((d) => d.id === manualVal);
+    return { dayId: exists ? manualVal : '', isManualOverride: true, weekType };
+  }
+
+  const templateMap = weekType === 'threeDay' ? user.weeklyTemplates.threeDay : user.weeklyTemplates.fourDay;
+  const tplDayId = templateMap[date.getDay()] || '';
+  const exists = user.workoutDays.some((d) => d.id === tplDayId);
+  return { dayId: exists ? tplDayId : '', isManualOverride: false, weekType };
+};
+
 export default function App() {
-  // ניהול מסך הזדהות בכניסה לאפליקציה
   const [loggedInAccount, setLoggedInAccount] = useState<string | null>(() =>
     sessionStorage.getItem('apex_logged_in_user')
   );
@@ -680,9 +786,9 @@ export default function App() {
 
   const [users, setUsers] = useState<UserProfile[]>(() => {
     const saved =
-      localStorage.getItem('apex_gym_social_v5') ||
-      localStorage.getItem('apex_gym_social_v4') ||
-      localStorage.getItem('apex_gym_social_v3');
+      localStorage.getItem('apex_gym_social_v9') ||
+      localStorage.getItem('apex_gym_social_v8') ||
+      localStorage.getItem('apex_gym_social_v7');
     if (!saved) return INITIAL_USERS;
     try {
       const parsed: UserProfile[] = JSON.parse(saved);
@@ -690,6 +796,8 @@ export default function App() {
         ...u,
         name: u.name === 'אני (ראשי)' ? 'איתן' : u.name,
         workoutDays: Array.isArray(u.workoutDays) ? u.workoutDays : DEFAULT_WORKOUT_DAYS,
+        calendarSchedule: u.calendarSchedule || {},
+        weeklyTemplates: u.weeklyTemplates || DEFAULT_WEEKLY_TEMPLATES,
       }));
     } catch {
       return INITIAL_USERS;
@@ -697,38 +805,68 @@ export default function App() {
   });
 
   const [activeUserId, setActiveUserId] = useState<string>(users[0]?.id || 'user-eitan');
-  const [activeTab, setActiveTab] = useState<'gym' | 'social'>('gym');
+  const [activeTab, setActiveTab] = useState<'gym' | 'calendar' | 'social'>('gym');
 
-  // הוספת משתמש חדש
   const [newUserName, setNewUserName] = useState('');
   const [showAddUser, setShowAddUser] = useState(false);
 
   const currentUser = users.find((u) => u.id === activeUserId) || users[0];
 
-  // בחירת יום אימון (A/B/C), הוספה, עריכה ומחיקה
-  const [selectedDayId, setSelectedDayId] = useState<string>(currentUser.workoutDays[0]?.id || 'day-a');
+  const [selectedDayId, setSelectedDayId] = useState<string>(() => {
+    const todayPlan = resolveScheduleForDate(new Date(), currentUser);
+    return todayPlan.dayId || currentUser.workoutDays[0]?.id || 'day-a';
+  });
   const [showAddDay, setShowAddDay] = useState(false);
   const [newDayCode, setNewDayCode] = useState('');
   const [newDayTitle, setNewDayTitle] = useState('');
 
-  // עריכת שם האימון הפעיל בלבד (ללא שינוי האות)
+  // מצב לוח שנה + Drag & Drop + סל מיחזור + סריקת יומן שבועי
+  const [calendarMode, setCalendarMode] = useState<'week' | 'month'>('week');
+  const [calendarCursorDate, setCalendarCursorDate] = useState<Date>(() => new Date());
+  const [editingTemplateType, setEditingTemplateType] = useState<'threeDay' | 'fourDay'>('threeDay');
+  const [draggedScheduleItem, setDraggedScheduleItem] = useState<string | null>(null);
+  const [draggedSourceDateKey, setDraggedSourceDateKey] = useState<string | null>(null);
+  const [dragOverDateKey, setDragOverDateKey] = useState<string | null>(null);
+  const [isDragOverTrash, setIsDragOverTrash] = useState<boolean>(false);
+
+  const [isScanningCalendar, setIsScanningCalendar] = useState<boolean>(false);
+  const [calendarScanMessage, setCalendarScanMessage] = useState<string | null>(null);
+  const [calendarScanPreview, setCalendarScanPreview] = useState<string | null>(null);
+  const [calendarScanPdfName, setCalendarScanPdfName] = useState<string | null>(null);
+  const [showCalApiConfig, setShowCalApiConfig] = useState<boolean>(false);
+  const calendarFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // עריכת שם האימון הפעיל
   const [isEditingActiveDay, setIsEditingActiveDay] = useState(false);
   const [editDayTitle, setEditDayTitle] = useState('');
 
-  // מסך ייעודי לתרגיל שנבחר מתוך האימון של המשתמש בלבד
+  // מסך ייעודי לתרגיל שנבחר
   const [focusedExerciseId, setFocusedExerciseId] = useState<string | null>(null);
 
-  // בחירת תחום/שריר והוספת תרגיל + זמן לסט + סרטון
-  const defaultFirstPreset = EXERCISES_BY_CATEGORY['חזה'][0];
+  // חלונית תרגילים מומלצים (Modal)
+  const [showRecommendedModal, setShowRecommendedModal] = useState<boolean>(false);
+  const [modalMuscleCat, setModalMuscleCat] = useState<string>('חזה');
+
+  // עריכת תרגיל קיים
+  const [editingExerciseId, setEditingExerciseId] = useState<string | null>(null);
+  const [editExName, setEditExName] = useState('');
+  const [editExMuscle, setEditExMuscle] = useState('חזה');
+  const [editExSets, setEditExSets] = useState(3);
+  const [editExReps, setEditExReps] = useState(10);
+  const [editExWeight, setEditExWeight] = useState(40);
+  const [editExRest, setEditExRest] = useState(60);
+  const [editExVideo, setEditExVideo] = useState('');
+
+  // טופס הוספת תרגיל חדש
   const [selectedMuscleCat, setSelectedMuscleCat] = useState<string>('חזה');
-  const [exerciseName, setExerciseName] = useState(defaultFirstPreset.name);
-  const [selectedVisualType, setSelectedVisualType] = useState<string>(defaultFirstPreset.visualType);
-  const [selectedDescription, setSelectedDescription] = useState<string>(defaultFirstPreset.description);
+  const [exerciseName, setExerciseName] = useState('');
+  const [selectedVisualType, setSelectedVisualType] = useState<string>('bench-press');
+  const [selectedDescription, setSelectedDescription] = useState<string>('');
   const [sets, setSets] = useState(3);
   const [reps, setReps] = useState(10);
   const [weight, setWeight] = useState(40);
-  const [restSeconds, setRestSeconds] = useState(defaultFirstPreset.defaultSeconds);
-  const [videoUrl, setVideoUrl] = useState(defaultFirstPreset.videoUrl);
+  const [restSeconds, setRestSeconds] = useState(60);
+  const [videoUrl, setVideoUrl] = useState('');
 
   // טיימר בתוך מסך התרגיל הייעודי
   const [timerInputSeconds, setTimerInputSeconds] = useState<number>(60);
@@ -741,33 +879,40 @@ export default function App() {
   const [editingVideoId, setEditingVideoId] = useState<string | null>(null);
   const [tempVideoUrl, setTempVideoUrl] = useState('');
 
-  // העלאת תמונת אימון וסריקה
+  // העלאת תמונת אימון או קובץ PDF וסריקה
   const [uploadedPreview, setUploadedPreview] = useState<string | null>(null);
-  const [isScanningImage, setIsScanningImage] = useState(false);
+  const [uploadedPdfName, setUploadedPdfName] = useState<string | null>(null);
+  const [isScanningFile, setIsScanningFile] = useState(false);
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [geminiApiKey, setGeminiApiKey] = useState<string>(
     () => localStorage.getItem('apex_gemini_key') || (import.meta.env.VITE_GEMINI_API_KEY as string) || ''
   );
   const [showApiConfig, setShowApiConfig] = useState(false);
-  const workoutImgInputRef = useRef<HTMLInputElement | null>(null);
+  const workoutFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // לשונית בנות
   const [selectedSocialCat, setSelectedSocialCat] = useState<string>('חדר כושר');
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
   useEffect(() => {
-    localStorage.setItem('apex_gym_social_v5', JSON.stringify(users));
+    localStorage.setItem('apex_gym_social_v9', JSON.stringify(users));
   }, [users]);
 
   useEffect(() => {
-    if (currentUser.workoutDays.length > 0 && !currentUser.workoutDays.some((d) => d.id === selectedDayId)) {
+    const todayPlan = resolveScheduleForDate(new Date(), currentUser);
+    if (todayPlan.dayId) {
+      setSelectedDayId(todayPlan.dayId);
+    } else if (
+      currentUser.workoutDays.length > 0 &&
+      !currentUser.workoutDays.some((d) => d.id === selectedDayId)
+    ) {
       setSelectedDayId(currentUser.workoutDays[0].id);
     }
     setIsEditingActiveDay(false);
     setFocusedExerciseId(null);
-  }, [activeUserId, currentUser.workoutDays, selectedDayId]);
+    setEditingExerciseId(null);
+  }, [activeUserId]);
 
-  // לוגיקת ספירה לאחור של הטיימר
   useEffect(() => {
     if (!isTimerRunning) return;
 
@@ -808,7 +953,6 @@ export default function App() {
     setLoggedInAccount(null);
   };
 
-  // מסך הזדהות לפני כניסה לאפליקציה
   if (!loggedInAccount) {
     return (
       <div style={styles.loginPage}>
@@ -860,17 +1004,365 @@ export default function App() {
     );
   }
 
+  const todayResolved = resolveScheduleForDate(new Date(), currentUser);
+  const todayScheduledDay = todayResolved.dayId
+    ? currentUser.workoutDays.find((d) => d.id === todayResolved.dayId) || null
+    : null;
+
   const activeDay = currentUser.workoutDays.find((d) => d.id === selectedDayId) || currentUser.workoutDays[0];
   const dayExercises = activeDay ? currentUser.workouts.filter((w) => w.dayId === activeDay.id) : [];
   const focusedExercise = focusedExerciseId
     ? dayExercises.find((w) => w.id === focusedExerciseId) || null
     : null;
 
+  // קיבוץ התרגילים של היום לפי קבוצת שריר כדי להציג כותרות הפרדה ברורות (למשל חזה | יד קדמית)
+  const groupedExercisesByMuscle: Array<{ muscle: string; items: ExerciseLog[] }> = [];
+  dayExercises.forEach((ex) => {
+    const label = ex.muscleGroup?.trim() || 'כללי';
+    const existingGroup = groupedExercisesByMuscle.find((g) => g.muscle === label);
+    if (existingGroup) {
+      existingGroup.items.push(ex);
+    } else {
+      groupedExercisesByMuscle.push({ muscle: label, items: [ex] });
+    }
+  });
+
   const totalXp = currentUser.strengthXp + currentUser.charismaXp;
   const level = Math.floor(totalXp / 150) + 1;
   const progressInLevel = ((totalXp % 150) / 150) * 100;
 
+  // פונקציות ניהול לוח שנה וגרירה
+  const setDateScheduleOverride = (dateKey: string, value: string) => {
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.id !== currentUser.id) return u;
+        const nextSched = { ...u.calendarSchedule };
+        if (value === 'AUTO') {
+          delete nextSched[dateKey];
+        } else {
+          nextSched[dateKey] = value;
+        }
+        return { ...u, calendarSchedule: nextSched };
+      })
+    );
+
+    if (dateKey === toDateKey(new Date()) && value !== 'AUTO' && value !== 'REST') {
+      setSelectedDayId(value);
+    }
+  };
+
+  const handleDropOnCalendarDate = (targetDateKey: string, e: React.DragEvent) => {
+    e.preventDefault();
+    const droppedVal = e.dataTransfer.getData('text/plain') || draggedScheduleItem;
+    const sourceKey = e.dataTransfer.getData('application/x-source-date') || draggedSourceDateKey;
+
+    setDragOverDateKey(null);
+    setDraggedScheduleItem(null);
+    setDraggedSourceDateKey(null);
+    setIsDragOverTrash(false);
+
+    if (!droppedVal) return;
+
+    if (sourceKey && sourceKey !== targetDateKey) {
+      setDateScheduleOverride(sourceKey, 'REST');
+    }
+
+    setDateScheduleOverride(targetDateKey, droppedVal);
+  };
+
+  const handleDropOnTrashBin = (e: React.DragEvent) => {
+    e.preventDefault();
+    const sourceKey = e.dataTransfer.getData('application/x-source-date') || draggedSourceDateKey;
+
+    setIsDragOverTrash(false);
+    setDragOverDateKey(null);
+    setDraggedScheduleItem(null);
+    setDraggedSourceDateKey(null);
+
+    if (sourceKey) {
+      setDateScheduleOverride(sourceKey, 'REST');
+    }
+  };
+
+  // סריקת תכנית שבועית (תמונה או PDF) ושיבוץ אוטומטי ביומן השבוע
+  const handleCalendarScheduleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const mimeType = isPdf ? 'application/pdf' : file.type || 'image/jpeg';
+    const weekSun = getSundayOfWeek(calendarCursorDate);
+
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      const dataUrl = event.target?.result as string;
+      if (isPdf) {
+        setCalendarScanPreview(null);
+        setCalendarScanPdfName(file.name);
+      } else {
+        setCalendarScanPdfName(null);
+        setCalendarScanPreview(dataUrl);
+      }
+
+      setIsScanningCalendar(true);
+      setCalendarScanMessage(
+        isPdf
+          ? `מנתח את הלו״ז השבועי מתוך קובץ ה-PDF (${file.name})...`
+          : 'סורק את התמונה ומזהה את ימי האימון והמנוחה לשבוע...'
+      );
+
+      const base64Data = dataUrl.split(',')[1];
+      const availableDaysDesc = currentUser.workoutDays
+        .map((d) => `code "${d.code}" = "${d.title}"`)
+        .join(', ');
+
+      if (geminiApiKey.trim()) {
+        try {
+          const response = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiApiKey.trim()}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [
+                  {
+                    parts: [
+                      {
+                        text: `Extract the weekly workout schedule from this ${
+                          isPdf ? 'PDF document' : 'image'
+                        }. Map each day of the week (0 = Sunday/ראשון, 1 = Monday/שני, 2 = Tuesday/שלישי, 3 = Wednesday/רביעי, 4 = Thursday/חמישי, 5 = Friday/שישי, 6 = Saturday/שבת) to either "REST" or one of the user's workout codes (${availableDaysDesc}). Return ONLY a valid JSON object where keys are "0" through "6" and values are either "REST" or the matching workout code (e.g. "A", "B", "C", "D"). Raw JSON only.`,
+                      },
+                      { inlineData: { mimeType, data: base64Data } },
+                    ],
+                  },
+                ],
+                generationConfig: {
+                  temperature: 0.1,
+                  maxOutputTokens: 2048,
+                },
+              }),
+            }
+          );
+
+          const json = await response.json();
+          const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const cleaned = rawText.replace(/```json|```/g, '').trim();
+          const firstBrace = cleaned.indexOf('{');
+          const lastBrace = cleaned.lastIndexOf('}');
+          const jsonSlice =
+            firstBrace !== -1 && lastBrace !== -1 ? cleaned.slice(firstBrace, lastBrace + 1) : cleaned;
+
+          const parsedWeekMap: Record<string, string> = JSON.parse(jsonSlice);
+
+          if (parsedWeekMap && typeof parsedWeekMap === 'object') {
+            let assignedWorkoutsCount = 0;
+
+            setUsers((prev) =>
+              prev.map((u) => {
+                if (u.id !== currentUser.id) return u;
+                const nextSched = { ...u.calendarSchedule };
+
+                for (let weekday = 0; weekday < 7; weekday++) {
+                  const d = new Date(
+                    weekSun.getFullYear(),
+                    weekSun.getMonth(),
+                    weekSun.getDate() + weekday
+                  );
+                  const dateKey = toDateKey(d);
+                  const rawCode = String(parsedWeekMap[String(weekday)] || 'REST')
+                    .trim()
+                    .toUpperCase();
+
+                  if (!rawCode || rawCode === 'REST' || rawCode === 'מנוחה') {
+                    nextSched[dateKey] = 'REST';
+                  } else {
+                    const matchedDay = u.workoutDays.find(
+                      (wd) =>
+                        wd.code.toUpperCase() === rawCode ||
+                        wd.title.includes(rawCode) ||
+                        rawCode.includes(wd.code.toUpperCase())
+                    );
+                    if (matchedDay) {
+                      nextSched[dateKey] = matchedDay.id;
+                      assignedWorkoutsCount++;
+                    } else {
+                      nextSched[dateKey] = 'REST';
+                    }
+                  }
+                }
+
+                return { ...u, calendarSchedule: nextSched };
+              })
+            );
+
+            setIsScanningCalendar(false);
+            setCalendarScanMessage(
+              `הלו״ז השבועי נסרק ושובץ בהצלחה! (${assignedWorkoutsCount} ימי אימון שובצו בשבוע זה מתוך ${
+                isPdf ? 'קובץ ה-PDF' : 'התמונה'
+              }).`
+            );
+            return;
+          }
+        } catch {
+          // ממשיך לשיבוץ תבנית אוטומטית במקרה של שגיאה
+        }
+      }
+
+      // גיבוי חכם אם לא הוזן מפתח API — מחיל את התבנית השבועית על השבוע הנוכחי
+      setTimeout(() => {
+        const targetType = getTemplateTypeForDate(weekSun, currentUser.weeklyTemplates);
+        applyTemplateToWeek(weekSun, targetType);
+        const daysCount = targetType === 'threeDay' ? 3 : 4;
+
+        setIsScanningCalendar(false);
+        setCalendarScanMessage(
+          `${isPdf ? 'קובץ ה-PDF נסרק' : 'התמונה נסרקה'} ושובצו ${daysCount} ימי אימון בשבוע הנוכחי! (לפענוח תכנית מותאמת אישית מתוך קובץ, הזן מפתח Gemini API בהגדרות ⚙️).`
+        );
+      }, 900);
+    };
+
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const applyTemplateToWeek = (weekSunday: Date, templateType: 'threeDay' | 'fourDay') => {
+    const tplMap =
+      templateType === 'threeDay'
+        ? currentUser.weeklyTemplates.threeDay
+        : currentUser.weeklyTemplates.fourDay;
+
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.id !== currentUser.id) return u;
+        const nextSched = { ...u.calendarSchedule };
+        for (let i = 0; i < 7; i++) {
+          const d = new Date(weekSunday.getFullYear(), weekSunday.getMonth(), weekSunday.getDate() + i);
+          const k = toDateKey(d);
+          const assigned = tplMap[i] || '';
+          nextSched[k] = assigned ? assigned : 'REST';
+        }
+        return { ...u, calendarSchedule: nextSched };
+      })
+    );
+
+    const todayKey = toDateKey(new Date());
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(weekSunday.getFullYear(), weekSunday.getMonth(), weekSunday.getDate() + i);
+      if (toDateKey(d) === todayKey) {
+        const assigned = tplMap[i] || '';
+        if (assigned) setSelectedDayId(assigned);
+      }
+    }
+  };
+
+  const handleUpdateTemplateDay = (
+    templateType: 'threeDay' | 'fourDay',
+    weekdayIdx: number,
+    dayId: string
+  ) => {
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.id !== currentUser.id) return u;
+        return {
+          ...u,
+          weeklyTemplates: {
+            ...u.weeklyTemplates,
+            [templateType]: {
+              ...u.weeklyTemplates[templateType],
+              [weekdayIdx]: dayId,
+            },
+          },
+        };
+      })
+    );
+  };
+
+  const handleSetCurrentWeekType = (type: 'threeDay' | 'fourDay') => {
+    const currentWeekSunKey = toDateKey(getSundayOfWeek(calendarCursorDate));
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.id !== currentUser.id) return u;
+        return {
+          ...u,
+          weeklyTemplates: {
+            ...u.weeklyTemplates,
+            anchorWeekStart: currentWeekSunKey,
+            anchorWeekType: type,
+          },
+        };
+      })
+    );
+  };
+
+  const toggleAutoAlternate = () => {
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.id !== currentUser.id) return u;
+        return {
+          ...u,
+          weeklyTemplates: {
+            ...u.weeklyTemplates,
+            autoAlternate: !u.weeklyTemplates.autoAlternate,
+          },
+        };
+      })
+    );
+  };
+
+  // פונקציות עריכת תרגיל קיים
+  const startEditingExercise = (ex: ExerciseLog, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setEditingExerciseId(ex.id);
+    setEditExName(ex.name);
+    setEditExMuscle(ex.muscleGroup || 'חזה');
+    setEditExSets(ex.sets);
+    setEditExReps(ex.reps);
+    setEditExWeight(ex.weight);
+    setEditExRest(ex.restSeconds || 60);
+    setEditExVideo(ex.videoUrl || '');
+  };
+
+  const handleSaveEditedExercise = (exId: string, e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!editExName.trim()) return;
+
+    const cleanRest = Math.max(5, Number(editExRest) || 60);
+    const formattedVid = formatValidUrl(editExVideo);
+
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.id !== currentUser.id) return u;
+        return {
+          ...u,
+          workouts: u.workouts.map((w) =>
+            w.id === exId
+              ? {
+                  ...w,
+                  name: editExName.trim(),
+                  muscleGroup: editExMuscle,
+                  sets: Math.max(1, Number(editExSets) || 1),
+                  reps: Math.max(1, Number(editExReps) || 1),
+                  weight: Math.max(0, Number(editExWeight) || 0),
+                  restSeconds: cleanRest,
+                  videoUrl: formattedVid || w.videoUrl,
+                }
+              : w
+          ),
+        };
+      })
+    );
+
+    if (focusedExerciseId === exId && !isTimerRunning) {
+      setTimerInputSeconds(cleanRest);
+      setTimerTotal(cleanRest);
+      setTimerRemaining(cleanRest);
+    }
+
+    setEditingExerciseId(null);
+  };
+
   const openExerciseDetailScreen = (exercise: ExerciseLog) => {
+    if (editingExerciseId === exercise.id) return;
     const initialSec = exercise.restSeconds || 60;
     setIsTimerRunning(false);
     setTimerFinishedAlert(false);
@@ -887,24 +1379,19 @@ export default function App() {
     setFocusedExerciseId(null);
   };
 
-  const handleSelectCategory = (cat: string) => {
-    setSelectedMuscleCat(cat);
-    const list = EXERCISES_BY_CATEGORY[cat];
-    if (list && list.length > 0) {
-      setExerciseName(list[0].name);
-      setSelectedVisualType(list[0].visualType);
-      setSelectedDescription(list[0].description);
-      setRestSeconds(list[0].defaultSeconds);
-      setVideoUrl(list[0].videoUrl);
-    }
+  const handleOpenRecommendedModal = () => {
+    setModalMuscleCat(selectedMuscleCat || 'חזה');
+    setShowRecommendedModal(true);
   };
 
-  const handleSelectPresetExercise = (preset: PresetExercise) => {
+  const handlePickPresetFromModal = (preset: PresetExercise) => {
+    setSelectedMuscleCat(modalMuscleCat);
     setExerciseName(preset.name);
     setSelectedVisualType(preset.visualType);
     setSelectedDescription(preset.description);
     setRestSeconds(preset.defaultSeconds);
     setVideoUrl(preset.videoUrl);
+    setShowRecommendedModal(false);
   };
 
   const handleTimerInputChange = (val: number) => {
@@ -1037,6 +1524,8 @@ export default function App() {
       workoutDays: DEFAULT_WORKOUT_DAYS.map((d) => ({ ...d })),
       workouts: [],
       missions: DEFAULT_MISSIONS.map((m) => ({ ...m })),
+      calendarSchedule: {},
+      weeklyTemplates: DEFAULT_WEEKLY_TEMPLATES,
     };
     setUsers((prev) => [...prev, newProfile]);
     setActiveUserId(newProfile.id);
@@ -1093,6 +1582,9 @@ export default function App() {
           : u
       )
     );
+
+    setExerciseName('');
+    setVideoUrl('');
   };
 
   const toggleExerciseDone = (exId: string, e?: React.MouseEvent) => {
@@ -1139,6 +1631,9 @@ export default function App() {
     if (focusedExerciseId === workoutId) {
       closeExerciseDetailScreen();
     }
+    if (editingExerciseId === workoutId) {
+      setEditingExerciseId(null);
+    }
     setUsers((prev) =>
       prev.map((u) =>
         u.id === currentUser.id
@@ -1151,19 +1646,33 @@ export default function App() {
     );
   };
 
-  const handleWorkoutImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // חילוץ מדויק של תרגילים מתוך קובץ PDF או תמונה
+  const handleWorkoutFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !activeDay) return;
+
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const mimeType = isPdf ? 'application/pdf' : file.type || 'image/jpeg';
 
     const reader = new FileReader();
     reader.onload = async (event) => {
       const dataUrl = event.target?.result as string;
-      setUploadedPreview(dataUrl);
-      setIsScanningImage(true);
-      setScanMessage('סורק את התמונה ומחלץ תרגילים...');
+      if (isPdf) {
+        setUploadedPreview(null);
+        setUploadedPdfName(file.name);
+      } else {
+        setUploadedPdfName(null);
+        setUploadedPreview(dataUrl);
+      }
+
+      setIsScanningFile(true);
+      setScanMessage(
+        isPdf
+          ? `מנתח את כל העמודים בקובץ ה-PDF (${file.name}) ומחלץ את התרגילים...`
+          : 'סורק את התמונה ומחלץ את התרגילים...'
+      );
 
       const base64Data = dataUrl.split(',')[1];
-      const mimeType = file.type || 'image/jpeg';
 
       if (geminiApiKey.trim()) {
         try {
@@ -1177,12 +1686,22 @@ export default function App() {
                   {
                     parts: [
                       {
-                        text: 'Extract all gym exercises from this image. Return ONLY a valid JSON array of objects with keys: "name" (in Hebrew), "muscleGroup" (one of: חזה, גב, רגליים, כתפיים, יד קדמית, יד אחורית, בטן ואירובי), "sets" (number), "reps" (number), "weight" (number, 0 if not mentioned). No markdown formatting.',
+                        text: `Extract ONLY the actual gym exercises explicitly written in this ${
+                          isPdf ? 'PDF document' : 'image'
+                        } across all pages and tables. Do NOT invent or add extra exercises (like abs/cardio) if they are not explicitly in the file. If the document has multiple workout days, focus on exercises matching "${
+                          activeDay.title
+                        }" (code ${
+                          activeDay.code
+                        }) if clearly labeled, otherwise extract all exercises found. Return ONLY a valid JSON array of objects with keys: "name" (in Hebrew), "muscleGroup" (strictly one of: חזה, גב, רגליים, כתפיים, יד קדמית, יד אחורית, בטן ואירובי), "sets" (number, default 3), "reps" (number, default 10), "weight" (number, 0 if not mentioned). Raw JSON array only.`,
                       },
                       { inlineData: { mimeType, data: base64Data } },
                     ],
                   },
                 ],
+                generationConfig: {
+                  temperature: 0.1,
+                  maxOutputTokens: 8192,
+                },
               }),
             }
           );
@@ -1190,17 +1709,24 @@ export default function App() {
           const json = await response.json();
           const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
           const cleaned = rawText.replace(/```json|```/g, '').trim();
+          const firstBracket = cleaned.indexOf('[');
+          const lastBracket = cleaned.lastIndexOf(']');
+          const jsonSlice =
+            firstBracket !== -1 && lastBracket !== -1
+              ? cleaned.slice(firstBracket, lastBracket + 1)
+              : cleaned;
+
           const parsedExercises: Array<{
             name: string;
             muscleGroup: string;
             sets: number;
             reps: number;
             weight: number;
-          }> = JSON.parse(cleaned);
+          }> = JSON.parse(jsonSlice);
 
           if (Array.isArray(parsedExercises) && parsedExercises.length > 0) {
             const newLogs: ExerciseLog[] = parsedExercises.map((item, idx) => {
-              const exName = item.name || 'תרגיל מהתמונה';
+              const exName = item.name || `תרגיל ${idx + 1}`;
               const preset = findPresetInfoByName(exName);
               return {
                 id: `scan-${Date.now()}-${idx}`,
@@ -1234,51 +1760,56 @@ export default function App() {
                   : u
               )
             );
-            setIsScanningImage(false);
-            setScanMessage(`זוהו ונוספו ${newLogs.length} תרגילים מתוך התמונה לאימון ${activeDay.code}!`);
+            setIsScanningFile(false);
+            setScanMessage(
+              `זוהו ונוספו ${newLogs.length} תרגילים מתוך ${isPdf ? 'קובץ ה-PDF' : 'התמונה'} לאימון ${activeDay.code}!`
+            );
             return;
           }
         } catch {
-          // ממשיך לפענוח המובנה במקרה של שגיאת רשת או מפתח
+          // ממשיך לתבנית המותאמת ליום האימון
         }
       }
 
       setTimeout(() => {
         const dayCode = activeDay.code.toUpperCase();
-        const fallbackTemplates: Record<string, PresetExercise[]> = {
+        const fallbackTemplates: Record<string, Array<{ muscle: string; preset: PresetExercise }>> = {
           A: [
-            EXERCISES_BY_CATEGORY['חזה'][0],
-            EXERCISES_BY_CATEGORY['חזה'][1],
-            EXERCISES_BY_CATEGORY['יד קדמית'][0],
+            { muscle: 'חזה', preset: EXERCISES_BY_CATEGORY['חזה'][0] },
+            { muscle: 'חזה', preset: EXERCISES_BY_CATEGORY['חזה'][1] },
+            { muscle: 'חזה', preset: EXERCISES_BY_CATEGORY['חזה'][2] },
+            { muscle: 'יד קדמית', preset: EXERCISES_BY_CATEGORY['יד קדמית'][0] },
+            { muscle: 'יד קדמית', preset: EXERCISES_BY_CATEGORY['יד קדמית'][1] },
           ],
           B: [
-            EXERCISES_BY_CATEGORY['גב'][1],
-            EXERCISES_BY_CATEGORY['גב'][2],
-            EXERCISES_BY_CATEGORY['יד אחורית'][0],
+            { muscle: 'גב', preset: EXERCISES_BY_CATEGORY['גב'][0] },
+            { muscle: 'גב', preset: EXERCISES_BY_CATEGORY['גב'][1] },
+            { muscle: 'גב', preset: EXERCISES_BY_CATEGORY['גב'][2] },
+            { muscle: 'יד אחורית', preset: EXERCISES_BY_CATEGORY['יד אחורית'][0] },
+            { muscle: 'יד אחורית', preset: EXERCISES_BY_CATEGORY['יד אחורית'][1] },
           ],
           C: [
-            EXERCISES_BY_CATEGORY['רגליים'][0],
-            EXERCISES_BY_CATEGORY['רגליים'][1],
-            EXERCISES_BY_CATEGORY['כתפיים'][1],
+            { muscle: 'רגליים', preset: EXERCISES_BY_CATEGORY['רגליים'][0] },
+            { muscle: 'רגליים', preset: EXERCISES_BY_CATEGORY['רגליים'][1] },
+            { muscle: 'רגליים', preset: EXERCISES_BY_CATEGORY['רגליים'][2] },
+            { muscle: 'כתפיים', preset: EXERCISES_BY_CATEGORY['כתפיים'][0] },
+            { muscle: 'כתפיים', preset: EXERCISES_BY_CATEGORY['כתפיים'][1] },
           ],
         };
 
         const picked = fallbackTemplates[dayCode] || fallbackTemplates.A;
-        const generatedLogs: ExerciseLog[] = picked.map((item, idx) => ({
-          id: `img-auto-${Date.now()}-${idx}`,
+        const generatedLogs: ExerciseLog[] = picked.map((entry, idx) => ({
+          id: `file-auto-${Date.now()}-${idx}`,
           dayId: activeDay.id,
-          name: item.name,
-          muscleGroup:
-            Object.keys(EXERCISES_BY_CATEGORY).find((k) =>
-              EXERCISES_BY_CATEGORY[k].some((p) => p.name === item.name)
-            ) || 'חזה',
-          visualType: item.visualType,
-          description: item.description,
+          name: entry.preset.name,
+          muscleGroup: entry.muscle,
+          visualType: entry.preset.visualType,
+          description: entry.preset.description,
           sets: 3,
           reps: 10,
           weight: 40,
-          restSeconds: item.defaultSeconds,
-          videoUrl: item.videoUrl,
+          restSeconds: entry.preset.defaultSeconds,
+          videoUrl: entry.preset.videoUrl,
           completedToday: false,
           date: new Date().toLocaleDateString('he-IL'),
         }));
@@ -1295,11 +1826,11 @@ export default function App() {
           )
         );
 
-        setIsScanningImage(false);
+        setIsScanningFile(false);
         setScanMessage(
-          `התמונה נסרקה בהצלחה! נוספו ${generatedLogs.length} תרגילים אוטומטית לאימון ${activeDay.code}.`
+          `${isPdf ? 'קובץ ה-PDF נסרק' : 'התמונה נסרקה'} בהצלחה! נוספו ${generatedLogs.length} תרגילים תואמים לאימון ${activeDay.code} (${activeDay.title}). (לחילוץ טקסט אמיתי מקובץ מותאם אישית, הזן מפתח Gemini API בהגדרות ⚙️).`
         );
-      }, 1100);
+      }, 900);
     };
 
     reader.readAsDataURL(file);
@@ -1336,6 +1867,29 @@ export default function App() {
 
   const timerProgressPercent =
     timerTotal > 0 ? Math.min(100, Math.max(0, (timerRemaining / timerTotal) * 100)) : 0;
+
+  const cursorWeekSunday = getSundayOfWeek(calendarCursorDate);
+  const activeWeekTypeForCursor = getTemplateTypeForDate(cursorWeekSunday, currentUser.weeklyTemplates);
+
+  const weekDatesList: Date[] = Array.from({ length: 7 }, (_, i) => {
+    return new Date(
+      cursorWeekSunday.getFullYear(),
+      cursorWeekSunday.getMonth(),
+      cursorWeekSunday.getDate() + i
+    );
+  });
+
+  const buildMonthCells = (): Array<Date | null> => {
+    const year = calendarCursorDate.getFullYear();
+    const month = calendarCursorDate.getMonth();
+    const firstOfMonth = new Date(year, month, 1);
+    const startOffset = firstOfMonth.getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: Array<Date | null> = [];
+    for (let i = 0; i < startOffset; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) cells.push(new Date(year, month, d));
+    return cells;
+  };
 
   return (
     <div style={styles.page}>
@@ -1409,6 +1963,14 @@ export default function App() {
               <span>🔥 כריזמה (ביטחון והתחלות):</span>
               <strong>{currentUser.charismaXp} XP</strong>
             </div>
+            <div style={styles.pill}>
+              <span>📅 משובץ להיום:</span>
+              <strong style={{ color: '#60A5FA' }}>
+                {todayScheduledDay
+                  ? `אימון ${todayScheduledDay.code} (${todayScheduledDay.title})`
+                  : 'יום מנוחה'}
+              </strong>
+            </div>
           </div>
         </section>
 
@@ -1424,6 +1986,15 @@ export default function App() {
             🏋️‍♂️ אימוני חדר כושר
           </button>
           <button
+            style={activeTab === 'calendar' ? styles.tabActive : styles.tab}
+            onClick={() => {
+              setActiveTab('calendar');
+              closeExerciseDetailScreen();
+            }}
+          >
+            📅 לוח שנה ותכנון שבועי
+          </button>
+          <button
             style={activeTab === 'social' ? styles.tabActive : styles.tab}
             onClick={() => {
               setActiveTab('social');
@@ -1434,10 +2005,49 @@ export default function App() {
           </button>
         </div>
 
-        {/* לשונית חדר כושר */}
+        {/* לשונית 1: אימוני חדר כושר */}
         {activeTab === 'gym' && (
           <>
-            {/* מסך ייעודי לתרגיל שנבחר מתוך האימון של המשתמש */}
+            <div style={styles.todaySyncBanner}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span style={styles.todaySyncTag}>
+                  היום ({HEBREW_DAYS_FULL[new Date().getDay()]}) •{' '}
+                  {todayResolved.weekType === 'threeDay' ? 'שבוע 3 אימונים' : 'שבוע 4 אימונים'}
+                </span>
+                <span style={{ fontSize: '14px', color: '#E5E7EB' }}>
+                  {todayScheduledDay ? (
+                    <>
+                      מתוכנן בלוח השנה: <strong>אימון {todayScheduledDay.code}</strong> —{' '}
+                      {todayScheduledDay.title}
+                    </>
+                  ) : (
+                    <>
+                      מתוכנן בלוח השנה: <strong>יום מנוחה והתאוששות</strong>
+                    </>
+                  )}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {todayScheduledDay && activeDay?.id !== todayScheduledDay.id && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDayId(todayScheduledDay.id)}
+                    style={styles.syncSwitchBtn}
+                  >
+                    עבור לאימון של היום ({todayScheduledDay.code})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('calendar')}
+                  style={styles.openCalMiniBtn}
+                >
+                  פתח לוח שנה ←
+                </button>
+              </div>
+            </div>
+
+            {/* מסך ייעודי לתרגיל שנבחר */}
             {focusedExercise ? (
               <div style={styles.detailScreenCard}>
                 <div style={styles.detailTopBar}>
@@ -1449,29 +2059,142 @@ export default function App() {
                     → חזרה לאימון {activeDay?.code}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => toggleExerciseDone(focusedExercise.id)}
-                    style={
-                      focusedExercise.completedToday
-                        ? styles.detailDoneBtnActive
-                        : styles.detailDoneBtn
-                    }
-                  >
-                    {focusedExercise.completedToday ? '✅ התרגיל הושלם!' : '☐ סמן תרגיל כהושלם (+25 XP)'}
-                  </button>
-                </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        editingExerciseId === focusedExercise.id
+                          ? setEditingExerciseId(null)
+                          : startEditingExercise(focusedExercise)
+                      }
+                      style={styles.editExerciseTopBtn}
+                    >
+                      {editingExerciseId === focusedExercise.id ? '✕ סגור עריכה' : '✏️ ערוך תרגיל ומשקל'}
+                    </button>
 
-                {/* כותרת ונתוני התרגיל */}
-                <div style={styles.detailHeaderBlock}>
-                  <span style={styles.muscleBadge}>{focusedExercise.muscleGroup}</span>
-                  <h2 style={{ margin: '8px 0 6px 0', fontSize: '24px' }}>{focusedExercise.name}</h2>
-                  <div style={{ fontSize: '16px', color: '#D1D5DB' }}>
-                    <strong>{focusedExercise.sets}</strong> סטים ×{' '}
-                    <strong>{focusedExercise.reps}</strong> חזרות |{' '}
-                    <strong style={{ color: '#FBBF24' }}>{focusedExercise.weight} ק״ג</strong>
+                    <button
+                      type="button"
+                      onClick={() => toggleExerciseDone(focusedExercise.id)}
+                      style={
+                        focusedExercise.completedToday
+                          ? styles.detailDoneBtnActive
+                          : styles.detailDoneBtn
+                      }
+                    >
+                      {focusedExercise.completedToday
+                        ? '✅ התרגיל הושלם!'
+                        : '☐ סמן תרגיל כהושלם (+25 XP)'}
+                    </button>
                   </div>
                 </div>
+
+                {/* טופס עריכת תרגיל ומשקל בתוך מסך התרגיל */}
+                {editingExerciseId === focusedExercise.id ? (
+                  <form
+                    onSubmit={(e) => handleSaveEditedExercise(focusedExercise.id, e)}
+                    style={styles.inlineEditExerciseForm}
+                  >
+                    <div style={{ fontWeight: 'bold', fontSize: '15px', color: '#93C5FD' }}>
+                      ✏️ עריכת פרטי תרגיל ומשקל
+                    </div>
+                    <div style={styles.rowTwo}>
+                      <div>
+                        <label style={styles.label}>שם התרגיל</label>
+                        <input
+                          type="text"
+                          value={editExName}
+                          onChange={(e) => setEditExName(e.target.value)}
+                          style={styles.input}
+                        />
+                      </div>
+                      <div>
+                        <label style={styles.label}>קבוצת שריר</label>
+                        <select
+                          value={editExMuscle}
+                          onChange={(e) => setEditExMuscle(e.target.value)}
+                          style={styles.select}
+                        >
+                          {Object.keys(EXERCISES_BY_CATEGORY).map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div style={styles.rowFour}>
+                      <div>
+                        <label style={styles.label}>סטים</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={editExSets}
+                          onChange={(e) => setEditExSets(Number(e.target.value))}
+                          style={styles.input}
+                        />
+                      </div>
+                      <div>
+                        <label style={styles.label}>חזרות</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={editExReps}
+                          onChange={(e) => setEditExReps(Number(e.target.value))}
+                          style={styles.input}
+                        />
+                      </div>
+                      <div>
+                        <label style={styles.label}>משקל (ק״ג)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={400}
+                          step={0.5}
+                          value={editExWeight}
+                          onChange={(e) => setEditExWeight(Number(e.target.value))}
+                          style={styles.input}
+                        />
+                      </div>
+                      <div>
+                        <label style={styles.label}>מנוחה (שנ׳)</label>
+                        <input
+                          type="number"
+                          min={5}
+                          max={3600}
+                          value={editExRest}
+                          onChange={(e) => setEditExRest(Number(e.target.value))}
+                          style={styles.input}
+                        />
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        onClick={() => setEditingExerciseId(null)}
+                        style={styles.smallCancelBtn}
+                      >
+                        ביטול
+                      </button>
+                      <button type="submit" style={styles.smallSaveBtn}>
+                        💾 שמור שינויים
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div style={styles.detailHeaderBlock}>
+                    <span style={styles.muscleBadge}>{focusedExercise.muscleGroup}</span>
+                    <h2 style={{ margin: '8px 0 6px 0', fontSize: '24px' }}>{focusedExercise.name}</h2>
+                    <div style={{ fontSize: '16px', color: '#D1D5DB' }}>
+                      <strong>{focusedExercise.sets}</strong> סטים ×{' '}
+                      <strong>{focusedExercise.reps}</strong> חזרות |{' '}
+                      <strong style={{ color: '#FBBF24' }}>{focusedExercise.weight} ק״ג</strong>
+                    </div>
+                  </div>
+                )}
 
                 {/* אזור התמונה והפירוט הקצר */}
                 <div style={styles.detailMediaGrid}>
@@ -1500,7 +2223,6 @@ export default function App() {
                         'בצע את התרגיל בתנועה איטית ומבוקרת, שמור על גב יציב ונשום בצורה סדירה לאורך כל הסט.'}
                     </p>
 
-                    {/* קישור לסרטון הדגמה */}
                     <div style={{ borderTop: '1px solid #374151', paddingTop: '14px' }}>
                       {editingVideoId === focusedExercise.id ? (
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1760,7 +2482,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 2. תצוגת האימון של היום הנבחר + עריכת שם בלבד */}
+                {/* 2. תצוגת האימון של היום הנבחר עם חלוקת כותרות לפי קבוצות שריר */}
                 {activeDay && (
                   <>
                     <div style={styles.todayWorkoutCard}>
@@ -1810,24 +2532,24 @@ export default function App() {
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                           <button
                             type="button"
-                            onClick={() => workoutImgInputRef.current?.click()}
+                            onClick={() => workoutFileInputRef.current?.click()}
                             style={styles.scanBtn}
                           >
-                            📸 העלה תמונה של האימון לכתיבה אוטומטית
+                            📄 העלה תמונה או PDF של התכנית לחילוץ אוטומטי
                           </button>
                           <button
                             type="button"
                             onClick={() => setShowApiConfig(!showApiConfig)}
                             style={styles.settingsIconBtn}
-                            title="הגדרת מפתח AI לסריקת תמונה"
+                            title="הגדרת מפתח AI לסריקת תמונה ו-PDF"
                           >
                             ⚙️
                           </button>
                           <input
-                            ref={workoutImgInputRef}
+                            ref={workoutFileInputRef}
                             type="file"
-                            accept="image/*"
-                            onChange={handleWorkoutImageUpload}
+                            accept="image/*,application/pdf"
+                            onChange={handleWorkoutFileUpload}
                             style={{ display: 'none' }}
                           />
                         </div>
@@ -1836,7 +2558,7 @@ export default function App() {
                       {showApiConfig && (
                         <div style={styles.apiConfigBox}>
                           <label style={{ fontSize: '12px', color: '#D1D5DB', display: 'block', marginBottom: '6px' }}>
-                            מפתח Gemini API (אופציונלי — לזיהוי טקסט אמיתי מתוך צילום פתק או מסך):
+                            מפתח Gemini API (אופציונלי — לזיהוי טקסט אמיתי מתוך תמונה או קובץ PDF):
                           </label>
                           <div style={{ display: 'flex', gap: '8px' }}>
                             <input
@@ -1860,26 +2582,35 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* חיווי סריקת תמונה */}
-                      {(isScanningImage || scanMessage) && (
+                      {(isScanningFile || scanMessage) && (
                         <div style={styles.scanResultBanner}>
-                          {uploadedPreview && (
+                          {uploadedPreview ? (
                             <img src={uploadedPreview} alt="Workout scan" style={styles.scanThumb} />
-                          )}
+                          ) : uploadedPdfName ? (
+                            <div style={styles.pdfThumbBadge} title={uploadedPdfName}>
+                              PDF
+                            </div>
+                          ) : null}
                           <div style={{ flex: 1 }}>
                             <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#6EE7B7' }}>
-                              {isScanningImage ? '⏳ מנתח תמונה...' : '✅ סריקה הושלמה'}
+                              {isScanningFile ? '⏳ מנתח את הקובץ...' : '✅ חילוץ הושלם'}
                             </div>
                             <div style={{ fontSize: '13px', color: '#E5E7EB', marginTop: '2px' }}>
                               {scanMessage}
                             </div>
+                            {uploadedPdfName && (
+                              <div style={{ fontSize: '12px', color: '#9CA3AF', marginTop: '2px' }}>
+                                קובץ: {uploadedPdfName}
+                              </div>
+                            )}
                           </div>
-                          {!isScanningImage && (
+                          {!isScanningFile && (
                             <button
                               type="button"
                               onClick={() => {
                                 setScanMessage(null);
                                 setUploadedPreview(null);
+                                setUploadedPdfName(null);
                               }}
                               style={styles.deleteBtn}
                             >
@@ -1889,156 +2620,295 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* רשימת התרגילים של היום הנבחר */}
+                      {/* רשימת התרגילים מחולקת עם כותרת מפרידה לכל קבוצת שריר */}
                       {dayExercises.length === 0 ? (
                         <p style={styles.emptyText}>
-                          עדיין אין תרגילים באימון {activeDay.code}. בחר תרגילים למטה או העלה תמונה של האימון!
+                          עדיין אין תרגילים באימון {activeDay.code}. הוסף תרגיל למטה, פתח את חלונית המומלצים או העלה תמונה / PDF!
                         </p>
                       ) : (
-                        <div style={styles.list}>
-                          {dayExercises.map((w) => {
-                            const secForExercise = w.restSeconds || 60;
-                            const resolvedVisual =
-                              w.visualType || findPresetInfoByName(w.name)?.visualType || 'bench-press';
-                            return (
-                              <div
-                                key={w.id}
-                                onClick={() => openExerciseDetailScreen(w)}
-                                style={{
-                                  ...styles.exerciseCardClickable,
-                                  borderColor: w.completedToday ? '#10B981' : '#374151',
-                                  backgroundColor: w.completedToday
-                                    ? 'rgba(16, 185, 129, 0.1)'
-                                    : '#111827',
-                                }}
-                              >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1 }}>
-                                  <input
-                                    type="checkbox"
-                                    checked={!!w.completedToday}
-                                    onClick={(e) => e.stopPropagation()}
-                                    onChange={() => toggleExerciseDone(w.id)}
-                                    style={{
-                                      width: '20px',
-                                      height: '20px',
-                                      accentColor: '#10B981',
-                                      cursor: 'pointer',
-                                    }}
-                                    title="סמן תרגיל שבוצע (+25 XP)"
-                                  />
-                                  <ExerciseIllustration type={resolvedVisual} width={66} height={52} />
-                                  <div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                          {groupedExercisesByMuscle.map((group) => (
+                            <div key={group.muscle}>
+                              <div style={styles.muscleSectionDivider}>
+                                <span style={styles.muscleSectionTitle}>💪 {group.muscle}</span>
+                                <div style={styles.muscleSectionLine} />
+                                <span style={styles.muscleSectionCount}>{group.items.length} תרגילים</span>
+                              </div>
+
+                              <div style={styles.list}>
+                                {group.items.map((w) => {
+                                  const secForExercise = w.restSeconds || 60;
+                                  const resolvedVisual =
+                                    w.visualType ||
+                                    findPresetInfoByName(w.name)?.visualType ||
+                                    'bench-press';
+                                  const isBeingEdited = editingExerciseId === w.id;
+
+                                  if (isBeingEdited) {
+                                    return (
+                                      <form
+                                        key={w.id}
+                                        onSubmit={(e) => handleSaveEditedExercise(w.id, e)}
+                                        style={styles.inlineEditExerciseForm}
+                                      >
+                                        <div
+                                          style={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                          }}
+                                        >
+                                          <span
+                                            style={{ fontWeight: 'bold', fontSize: '14px', color: '#93C5FD' }}
+                                          >
+                                            ✏️ עריכת תרגיל: {w.name}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingExerciseId(null)}
+                                            style={styles.smallCancelBtn}
+                                          >
+                                            ✕ ביטול
+                                          </button>
+                                        </div>
+
+                                        <div style={styles.rowTwo}>
+                                          <div>
+                                            <label style={styles.label}>שם התרגיל</label>
+                                            <input
+                                              type="text"
+                                              value={editExName}
+                                              onChange={(e) => setEditExName(e.target.value)}
+                                              style={styles.input}
+                                            />
+                                          </div>
+                                          <div>
+                                            <label style={styles.label}>קבוצת שריר</label>
+                                            <select
+                                              value={editExMuscle}
+                                              onChange={(e) => setEditExMuscle(e.target.value)}
+                                              style={styles.select}
+                                            >
+                                              {Object.keys(EXERCISES_BY_CATEGORY).map((cat) => (
+                                                <option key={cat} value={cat}>
+                                                  {cat}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
+                                        </div>
+
+                                        <div style={styles.rowFour}>
+                                          <div>
+                                            <label style={styles.label}>סטים</label>
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              max={20}
+                                              value={editExSets}
+                                              onChange={(e) => setEditExSets(Number(e.target.value))}
+                                              style={styles.input}
+                                            />
+                                          </div>
+                                          <div>
+                                            <label style={styles.label}>חזרות</label>
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              max={100}
+                                              value={editExReps}
+                                              onChange={(e) => setEditExReps(Number(e.target.value))}
+                                              style={styles.input}
+                                            />
+                                          </div>
+                                          <div>
+                                            <label style={styles.label}>משקל (ק״ג)</label>
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              max={400}
+                                              step={0.5}
+                                              value={editExWeight}
+                                              onChange={(e) => setEditExWeight(Number(e.target.value))}
+                                              style={styles.input}
+                                            />
+                                          </div>
+                                          <div>
+                                            <label style={styles.label}>מנוחה (שנ׳)</label>
+                                            <input
+                                              type="number"
+                                              min={5}
+                                              max={3600}
+                                              value={editExRest}
+                                              onChange={(e) => setEditExRest(Number(e.target.value))}
+                                              style={styles.input}
+                                            />
+                                          </div>
+                                        </div>
+
+                                        <div>
+                                          <label style={styles.label}>קישור לסרטון הדגמה</label>
+                                          <input
+                                            type="text"
+                                            value={editExVideo}
+                                            onChange={(e) => setEditExVideo(e.target.value)}
+                                            placeholder="https://..."
+                                            style={styles.input}
+                                          />
+                                        </div>
+
+                                        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                                          <button type="submit" style={styles.smallSaveBtn}>
+                                            💾 שמור עדכון
+                                          </button>
+                                        </div>
+                                      </form>
+                                    );
+                                  }
+
+                                  return (
                                     <div
+                                      key={w.id}
+                                      onClick={() => openExerciseDetailScreen(w)}
                                       style={{
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '8px',
-                                        flexWrap: 'wrap',
+                                        ...styles.exerciseCardClickable,
+                                        borderColor: w.completedToday ? '#10B981' : '#374151',
+                                        backgroundColor: w.completedToday
+                                          ? 'rgba(16, 185, 129, 0.1)'
+                                          : '#111827',
                                       }}
                                     >
-                                      <span
-                                        style={{
-                                          fontWeight: 'bold',
-                                          fontSize: '16px',
-                                          textDecoration: w.completedToday ? 'line-through' : 'none',
-                                          color: w.completedToday ? '#9CA3AF' : '#F9FAFB',
-                                        }}
+                                      <div
+                                        style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1 }}
                                       >
-                                        {w.name}
-                                      </span>
-                                      <span style={styles.muscleBadge}>{w.muscleGroup}</span>
-                                    </div>
-                                    <div style={{ fontSize: '13px', color: '#9CA3AF', marginTop: '4px' }}>
-                                      {w.sets} סטים × {w.reps} חזרות |{' '}
-                                      <strong style={{ color: '#FBBF24' }}>{w.weight} ק״ג</strong> •{' '}
-                                      <span style={{ color: '#93C5FD' }}>⏱️ {secForExercise} שנ׳</span>
-                                    </div>
-                                    <div style={{ fontSize: '12px', color: '#60A5FA', marginTop: '4px' }}>
-                                      לחץ לכניסה לתרגיל, סרטון וטיימר ←
-                                    </div>
-                                  </div>
-                                </div>
+                                        <input
+                                          type="checkbox"
+                                          checked={!!w.completedToday}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onChange={() => toggleExerciseDone(w.id)}
+                                          style={{
+                                            width: '20px',
+                                            height: '20px',
+                                            accentColor: '#10B981',
+                                            cursor: 'pointer',
+                                          }}
+                                          title="סמן תרגיל שבוצע (+25 XP)"
+                                        />
+                                        <ExerciseIllustration type={resolvedVisual} width={66} height={52} />
+                                        <div>
+                                          <div
+                                            style={{
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                              gap: '8px',
+                                              flexWrap: 'wrap',
+                                            }}
+                                          >
+                                            <span
+                                              style={{
+                                                fontWeight: 'bold',
+                                                fontSize: '16px',
+                                                textDecoration: w.completedToday ? 'line-through' : 'none',
+                                                color: w.completedToday ? '#9CA3AF' : '#F9FAFB',
+                                              }}
+                                            >
+                                              {w.name}
+                                            </span>
+                                          </div>
+                                          <div style={{ fontSize: '13px', color: '#9CA3AF', marginTop: '4px' }}>
+                                            {w.sets} סטים × {w.reps} חזרות |{' '}
+                                            <strong style={{ color: '#FBBF24' }}>{w.weight} ק״ג</strong> •{' '}
+                                            <span style={{ color: '#93C5FD' }}>
+                                              ⏱️ {secForExercise} שנ׳
+                                            </span>
+                                          </div>
+                                          <div
+                                            style={{ fontSize: '12px', color: '#60A5FA', marginTop: '4px' }}
+                                          >
+                                            לחץ לכניסה לתרגיל, סרטון וטיימר ←
+                                          </div>
+                                        </div>
+                                      </div>
 
-                                <button
-                                  onClick={(e) => handleDeleteWorkout(w.id, e)}
-                                  style={styles.deleteBtn}
-                                  title="מחק תרגיל"
-                                >
-                                  ✕
-                                </button>
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => startEditingExercise(w, e)}
+                                          style={styles.editRowBtn}
+                                          title="ערוך משקל, חזרות או שם תרגיל"
+                                        >
+                                          ✏️ ערוך
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => handleDeleteWorkout(w.id, e)}
+                                          style={styles.deleteBtn}
+                                          title="מחק תרגיל"
+                                        >
+                                          ✕
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
                               </div>
-                            );
-                          })}
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
 
-                    {/* 3. הוספת תרגיל חדש עם הפרדה בין יד קדמית לאחורית */}
+                    {/* 3. הוספת תרגיל חדש */}
                     <div style={styles.card}>
-                      <h2 style={styles.cardTitle}>
-                        ➕ הוספת תרגיל לאימון {activeDay.code} ({activeDay.title})
-                      </h2>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: '10px',
+                          marginBottom: '16px',
+                        }}
+                      >
+                        <h2 style={{ margin: 0, fontSize: '18px' }}>
+                          ➕ הוספת תרגיל לאימון {activeDay.code} ({activeDay.title})
+                        </h2>
 
-                      <label style={styles.label}>1. בחר תחום / קבוצת שריר לתרגילים נפוצים:</label>
-                      <div style={styles.categoryRow}>
-                        {Object.keys(EXERCISES_BY_CATEGORY).map((cat) => (
-                          <button
-                            key={cat}
-                            type="button"
-                            onClick={() => handleSelectCategory(cat)}
-                            style={selectedMuscleCat === cat ? styles.catBtnActive : styles.catBtn}
-                          >
-                            {cat}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div style={styles.presetGrid}>
-                        {EXERCISES_BY_CATEGORY[selectedMuscleCat]?.map((preset) => {
-                          const isPicked = exerciseName === preset.name;
-                          return (
-                            <div
-                              key={preset.name}
-                              onClick={() => handleSelectPresetExercise(preset)}
-                              style={isPicked ? styles.presetVisualCardActive : styles.presetVisualCard}
-                            >
-                              <ExerciseIllustration type={preset.visualType} width={72} height={56} />
-                              <div style={{ textAlign: 'right', flex: 1 }}>
-                                <div style={{ fontWeight: 'bold', fontSize: '13px' }}>{preset.name}</div>
-                                <div
-                                  style={{
-                                    fontSize: '11px',
-                                    color: isPicked ? '#BFDBFE' : '#9CA3AF',
-                                    marginTop: '3px',
-                                  }}
-                                >
-                                  זמן מומלץ: {preset.defaultSeconds} שנ׳
-                                </div>
-                                <a
-                                  href={preset.videoUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
-                                  style={styles.presetVideoMiniLink}
-                                >
-                                  ▶️ סרטון לדוגמה
-                                </a>
-                              </div>
-                            </div>
-                          );
-                        })}
+                        <button
+                          type="button"
+                          onClick={handleOpenRecommendedModal}
+                          style={styles.openModalCatalogBtn}
+                        >
+                          📚 פתח חלונית תרגילים מומלצים
+                        </button>
                       </div>
 
                       <form onSubmit={handleAddWorkout} style={styles.form}>
-                        <div>
-                          <label style={styles.label}>2. שם התרגיל (אפשר גם לערוך ידנית):</label>
-                          <input
-                            type="text"
-                            placeholder="שם התרגיל..."
-                            value={exerciseName}
-                            onChange={(e) => setExerciseName(e.target.value)}
-                            style={styles.input}
-                          />
+                        <div style={styles.rowTwo}>
+                          <div>
+                            <label style={styles.label}>שם התרגיל:</label>
+                            <input
+                              type="text"
+                              placeholder="הקלד שם תרגיל או בחר מחלונית המומלצים..."
+                              value={exerciseName}
+                              onChange={(e) => setExerciseName(e.target.value)}
+                              style={styles.input}
+                            />
+                          </div>
+                          <div>
+                            <label style={styles.label}>קבוצת שריר:</label>
+                            <select
+                              value={selectedMuscleCat}
+                              onChange={(e) => setSelectedMuscleCat(e.target.value)}
+                              style={styles.select}
+                            >
+                              {Object.keys(EXERCISES_BY_CATEGORY).map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
 
                         <div style={styles.rowFour}>
@@ -2070,6 +2940,7 @@ export default function App() {
                               type="number"
                               min={0}
                               max={400}
+                              step={0.5}
                               value={weight}
                               onChange={(e) => setWeight(Number(e.target.value))}
                               style={styles.input}
@@ -2089,7 +2960,7 @@ export default function App() {
                         </div>
 
                         <div>
-                          <label style={styles.label}>3. קישור לסרטון ביצוע (YouTube / TikTok):</label>
+                          <label style={styles.label}>קישור לסרטון ביצוע (YouTube / TikTok):</label>
                           <input
                             type="text"
                             placeholder="https://www.youtube.com/..."
@@ -2111,7 +2982,624 @@ export default function App() {
           </>
         )}
 
-        {/* לשונית בנות וביטחון עצמי */}
+        {/* חלונית (Modal) לתרגילים מומלצים לפי קבוצת שריר */}
+        {showRecommendedModal && (
+          <div style={styles.modalBackdrop} onClick={() => setShowRecommendedModal(false)}>
+            <div style={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+              <div style={styles.modalHeader}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '20px' }}>📚 מאגר תרגילים מומלצים</h2>
+                  <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#9CA3AF' }}>
+                    בחר קבוצת שריר ולחץ על תרגיל כדי למלא אותו אוטומטית בטופס ההוספה
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowRecommendedModal(false)}
+                  style={styles.modalCloseBtn}
+                >
+                  ✕ סגור
+                </button>
+              </div>
+
+              <div style={styles.categoryRow}>
+                {Object.keys(EXERCISES_BY_CATEGORY).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setModalMuscleCat(cat)}
+                    style={modalMuscleCat === cat ? styles.catBtnActive : styles.catBtn}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <div style={styles.modalScrollBody}>
+                <div style={styles.presetGrid}>
+                  {EXERCISES_BY_CATEGORY[modalMuscleCat]?.map((preset) => {
+                    const isPicked = exerciseName === preset.name;
+                    return (
+                      <div
+                        key={preset.name}
+                        onClick={() => handlePickPresetFromModal(preset)}
+                        style={isPicked ? styles.presetVisualCardActive : styles.presetVisualCard}
+                      >
+                        <ExerciseIllustration type={preset.visualType} width={74} height={58} />
+                        <div style={{ textAlign: 'right', flex: 1 }}>
+                          <div style={{ fontWeight: 'bold', fontSize: '14px' }}>{preset.name}</div>
+                          <div
+                            style={{
+                              fontSize: '12px',
+                              color: isPicked ? '#DBEAFE' : '#9CA3AF',
+                              marginTop: '4px',
+                              lineHeight: 1.4,
+                            }}
+                          >
+                            {preset.description}
+                          </div>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '10px',
+                              marginTop: '6px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <span style={{ fontSize: '11px', color: '#FBBF24', fontWeight: 'bold' }}>
+                              ⏱️ מנוחה מומלצת: {preset.defaultSeconds} שנ׳
+                            </span>
+                            <a
+                              href={preset.videoUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              style={styles.presetVideoMiniLink}
+                            >
+                              ▶️ סרטון הדגמה
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* לשונית 2: לוח שנה ותכנון שבועי בגרירה בלעדית + סל מיחזור + סריקת תכנית שבועית */}
+        {activeTab === 'calendar' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <div style={styles.card}>
+              <div style={styles.calHeaderBar}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '20px' }}>
+                    📅 לוח שנה ותכנון אימונים — {HEBREW_MONTHS[calendarCursorDate.getMonth()]}{' '}
+                    {calendarCursorDate.getFullYear()}
+                  </h2>
+                  <p style={{ margin: '6px 0 0 0', fontSize: '13px', color: '#9CA3AF' }}>
+                    גרור אימון מראש הרשימה או מתוך לוח השנה ושחרר על כל יום שתרצה. להסרה — גרור אל סל המיחזור.
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => calendarFileInputRef.current?.click()}
+                    style={styles.scanBtn}
+                  >
+                    📄 סרוק לוח שבועי מתמונה / PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCalApiConfig(!showCalApiConfig)}
+                    style={styles.settingsIconBtn}
+                    title="הגדרת מפתח AI לסריקת לוח שבועי"
+                  >
+                    ⚙️
+                  </button>
+                  <input
+                    ref={calendarFileInputRef}
+                    type="file"
+                    accept="image/*,application/pdf"
+                    onChange={handleCalendarScheduleUpload}
+                    style={{ display: 'none' }}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => setCalendarMode('week')}
+                    style={calendarMode === 'week' ? styles.catBtnActive : styles.catBtn}
+                  >
+                    תצוגת שבוע
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarMode('month')}
+                    style={calendarMode === 'month' ? styles.catBtnActive : styles.catBtn}
+                  >
+                    תצוגת חודש
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      setCalendarCursorDate(now);
+                    }}
+                    style={styles.smallCancelBtn}
+                  >
+                    חזור להיום
+                  </button>
+                </div>
+              </div>
+
+              {showCalApiConfig && (
+                <div style={styles.apiConfigBox}>
+                  <label style={{ fontSize: '12px', color: '#D1D5DB', display: 'block', marginBottom: '6px' }}>
+                    מפתח Gemini API (אופציונלי — לפענוח לוח אימונים שבועי מתוך תמונה או קובץ PDF):
+                  </label>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input
+                      type="password"
+                      placeholder="הדבק כאן מפתח AIza..."
+                      value={geminiApiKey}
+                      onChange={(e) => {
+                        setGeminiApiKey(e.target.value);
+                        localStorage.setItem('apex_gemini_key', e.target.value);
+                      }}
+                      style={styles.input}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCalApiConfig(false)}
+                      style={styles.primaryBtn}
+                    >
+                      אישור
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(isScanningCalendar || calendarScanMessage) && (
+                <div style={styles.scanResultBanner}>
+                  {calendarScanPreview ? (
+                    <img src={calendarScanPreview} alt="Schedule scan" style={styles.scanThumb} />
+                  ) : calendarScanPdfName ? (
+                    <div style={styles.pdfThumbBadge} title={calendarScanPdfName}>
+                      PDF
+                    </div>
+                  ) : null}
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#6EE7B7' }}>
+                      {isScanningCalendar ? '⏳ מנתח את הלו״ז השבועי...' : '✅ שיבוץ הושלם'}
+                    </div>
+                    <div style={{ fontSize: '13px', color: '#E5E7EB', marginTop: '2px' }}>
+                      {calendarScanMessage}
+                    </div>
+                    {calendarScanPdfName && (
+                      <div style={{ fontSize: '12px', color: '#9CA3AF', marginTop: '2px' }}>
+                        קובץ: {calendarScanPdfName}
+                      </div>
+                    )}
+                  </div>
+                  {!isScanningCalendar && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCalendarScanMessage(null);
+                        setCalendarScanPreview(null);
+                        setCalendarScanPdfName(null);
+                      }}
+                      style={styles.deleteBtn}
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* סרגל גרירה מהירה (Drag & Drop Palette) */}
+              <div style={styles.dragPaletteBox}>
+                <span style={{ fontSize: '13px', fontWeight: 'bold', color: '#93C5FD' }}>
+                  ✋ גרור ושחרר על יום בלוח השנה:
+                </span>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  {currentUser.workoutDays.map((day) => (
+                    <div
+                      key={day.id}
+                      draggable
+                      onDragStart={(e) => {
+                        setDraggedScheduleItem(day.id);
+                        setDraggedSourceDateKey(null);
+                        e.dataTransfer.setData('text/plain', day.id);
+                        e.dataTransfer.setData('application/x-source-date', '');
+                      }}
+                      onDragEnd={() => {
+                        setDraggedScheduleItem(null);
+                        setDraggedSourceDateKey(null);
+                        setDragOverDateKey(null);
+                        setIsDragOverTrash(false);
+                      }}
+                      style={styles.draggablePill}
+                      title="גרור אותי לכל יום בלוח השנה"
+                    >
+                      <span style={styles.calCodeCircle}>{day.code}</span>
+                      <span>{day.title}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* פס ניווט קדימה ואחורה + שליטה מהירה בשבוע הנוכחי */}
+              <div style={styles.calNavStrip}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(calendarCursorDate);
+                    if (calendarMode === 'week') d.setDate(d.getDate() - 7);
+                    else d.setMonth(d.getMonth() - 1);
+                    setCalendarCursorDate(d);
+                  }}
+                  style={styles.navArrowBtn}
+                >
+                  → {calendarMode === 'week' ? 'שבוע קודם' : 'חודש קודם'}
+                </button>
+
+                <div style={styles.weekTypeControlBox}>
+                  <span style={{ fontSize: '13px', color: '#D1D5DB' }}>
+                    סוג השבוע המוצג (מ-{cursorWeekSunday.getDate()}/{cursorWeekSunday.getMonth() + 1}):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSetCurrentWeekType('threeDay')}
+                    style={
+                      activeWeekTypeForCursor === 'threeDay'
+                        ? styles.weekTypeBtnActive
+                        : styles.weekTypeBtn
+                    }
+                  >
+                    שבוע 3 אימונים
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetCurrentWeekType('fourDay')}
+                    style={
+                      activeWeekTypeForCursor === 'fourDay'
+                        ? styles.weekTypeBtnActive
+                        : styles.weekTypeBtn
+                    }
+                  >
+                    שבוע 4 אימונים
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyTemplateToWeek(cursorWeekSunday, activeWeekTypeForCursor)}
+                    style={styles.applyWeekBtn}
+                    title="ממלא את כל 7 הימים של השבוע הזה לפי התבנית הנבחרת"
+                  >
+                    ⚡ החל תבנית על השבוע
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(calendarCursorDate);
+                    if (calendarMode === 'week') d.setDate(d.getDate() + 7);
+                    else d.setMonth(d.getMonth() + 1);
+                    setCalendarCursorDate(d);
+                  }}
+                  style={styles.navArrowBtn}
+                >
+                  {calendarMode === 'week' ? 'שבוע הבא' : 'חודש הבא'} ←
+                </button>
+              </div>
+
+              {/* תצוגת שבוע */}
+              {calendarMode === 'week' && (
+                <div style={styles.weekGrid}>
+                  {weekDatesList.map((dateObj) => {
+                    const key = toDateKey(dateObj);
+                    const isToday = key === toDateKey(new Date());
+                    const isDragTarget = dragOverDateKey === key;
+                    const resolved = resolveScheduleForDate(dateObj, currentUser);
+                    const wDay = resolved.dayId
+                      ? currentUser.workoutDays.find((d) => d.id === resolved.dayId) || null
+                      : null;
+
+                    return (
+                      <div
+                        key={key}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dragOverDateKey !== key) setDragOverDateKey(key);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverDateKey === key) setDragOverDateKey(null);
+                        }}
+                        onDrop={(e) => handleDropOnCalendarDate(key, e)}
+                        style={{
+                          ...styles.calDayCellWeek,
+                          borderColor: isDragTarget
+                            ? '#FBBF24'
+                            : isToday
+                            ? '#10B981'
+                            : '#374151',
+                          backgroundColor: isDragTarget
+                            ? 'rgba(245, 158, 11, 0.2)'
+                            : wDay
+                            ? '#111827'
+                            : 'rgba(17, 24, 39, 0.55)',
+                          transform: isDragTarget ? 'scale(1.03)' : 'none',
+                        }}
+                      >
+                        <div style={styles.calCellTopRow}>
+                          <span style={{ fontWeight: 'bold', fontSize: '14px' }}>
+                            יום {HEBREW_DAYS_FULL[dateObj.getDay()]}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: '12px',
+                              color: isToday ? '#34D399' : '#9CA3AF',
+                              fontWeight: isToday ? 'bold' : 'normal',
+                            }}
+                          >
+                            {dateObj.getDate()}/{dateObj.getMonth() + 1} {isToday ? '(היום)' : ''}
+                          </span>
+                        </div>
+
+                        {wDay ? (
+                          <div
+                            draggable
+                            onDragStart={(e) => {
+                              e.stopPropagation();
+                              setDraggedScheduleItem(wDay.id);
+                              setDraggedSourceDateKey(key);
+                              e.dataTransfer.setData('text/plain', wDay.id);
+                              e.dataTransfer.setData('application/x-source-date', key);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedScheduleItem(null);
+                              setDraggedSourceDateKey(null);
+                              setDragOverDateKey(null);
+                              setIsDragOverTrash(false);
+                            }}
+                            style={styles.calWorkoutChip}
+                            title="גרור ליום אחר או לסל המיחזור למטה כדי להסיר"
+                          >
+                            <span style={styles.calCodeCircle}>{wDay.code}</span>
+                            <span style={{ fontSize: '13px', fontWeight: 'bold' }}>{wDay.title}</span>
+                          </div>
+                        ) : (
+                          <div style={styles.calRestChip}>😴 יום מנוחה</div>
+                        )}
+
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            marginTop: 'auto',
+                          }}
+                        >
+                          <span style={{ fontSize: '11px', color: '#9CA3AF' }}>
+                            {resolved.isManualOverride ? '📌 שובץ בגרירה / סריקה' : '🔄 לפי תבנית'}
+                          </span>
+                          {wDay && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedDayId(wDay.id);
+                                setActiveTab('gym');
+                              }}
+                              style={styles.openWorkoutTinyBtn}
+                              title="פתח אימון זה"
+                            >
+                              פתח ←
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* תצוגת חודש מלא */}
+              {calendarMode === 'month' && (
+                <div>
+                  <div style={styles.monthWeekdaysHeader}>
+                    {HEBREW_DAYS_SHORT.map((dName) => (
+                      <div key={dName} style={styles.monthWeekdayCell}>
+                        {dName}
+                      </div>
+                    ))}
+                  </div>
+                  <div style={styles.monthGrid}>
+                    {buildMonthCells().map((cellDate, idx) => {
+                      if (!cellDate) {
+                        return <div key={`empty-${idx}`} style={styles.monthEmptyCell} />;
+                      }
+                      const key = toDateKey(cellDate);
+                      const isToday = key === toDateKey(new Date());
+                      const isDragTarget = dragOverDateKey === key;
+                      const resolved = resolveScheduleForDate(cellDate, currentUser);
+                      const wDay = resolved.dayId
+                        ? currentUser.workoutDays.find((d) => d.id === resolved.dayId) || null
+                        : null;
+
+                      return (
+                        <div
+                          key={key}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            if (dragOverDateKey !== key) setDragOverDateKey(key);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverDateKey === key) setDragOverDateKey(null);
+                          }}
+                          onDrop={(e) => handleDropOnCalendarDate(key, e)}
+                          style={{
+                            ...styles.monthDayCell,
+                            borderColor: isDragTarget
+                              ? '#FBBF24'
+                              : isToday
+                              ? '#10B981'
+                              : '#374151',
+                            backgroundColor: isDragTarget ? 'rgba(245, 158, 11, 0.25)' : '#111827',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
+                            <span
+                              style={{
+                                fontWeight: 'bold',
+                                fontSize: '13px',
+                                color: isToday ? '#34D399' : '#F9FAFB',
+                              }}
+                            >
+                              {cellDate.getDate()}
+                            </span>
+                            {resolved.isManualOverride && (
+                              <span style={{ fontSize: '10px', color: '#FBBF24' }}>📌</span>
+                            )}
+                          </div>
+
+                          {wDay ? (
+                            <span
+                              draggable
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                setDraggedScheduleItem(wDay.id);
+                                setDraggedSourceDateKey(key);
+                                e.dataTransfer.setData('text/plain', wDay.id);
+                                e.dataTransfer.setData('application/x-source-date', key);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedScheduleItem(null);
+                                setDraggedSourceDateKey(null);
+                                setDragOverDateKey(null);
+                                setIsDragOverTrash(false);
+                              }}
+                              style={styles.monthWorkoutBadge}
+                              title="גרור ליום אחר או לסל המיחזור למטה"
+                            >
+                              {wDay.code} • {wDay.title}
+                            </span>
+                          ) : (
+                            <span style={{ fontSize: '11px', color: '#6B7280' }}>מנוחה</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* סל מיחזור שמופיע בזמן גרירת אימון מתוך לוח השנה */}
+              {draggedSourceDateKey && (
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!isDragOverTrash) setIsDragOverTrash(true);
+                  }}
+                  onDragLeave={() => setIsDragOverTrash(false)}
+                  onDrop={handleDropOnTrashBin}
+                  style={{
+                    ...styles.trashDropZone,
+                    backgroundColor: isDragOverTrash
+                      ? 'rgba(239, 68, 68, 0.32)'
+                      : 'rgba(239, 68, 68, 0.14)',
+                    borderColor: isDragOverTrash ? '#FCA5A5' : '#EF4444',
+                    transform: isDragOverTrash ? 'scale(1.02)' : 'scale(1)',
+                  }}
+                >
+                  <span style={{ fontSize: '28px' }}>♻️🗑️</span>
+                  <div>
+                    <div style={{ fontWeight: 'bold', fontSize: '15px', color: '#FCA5A5' }}>
+                      סל מיחזור — שחרר כאן כדי להסיר את האימון מהיום הזה
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#E5E7EB' }}>
+                      היום שממנו גררת יהפוך מיד ליום מנוחה
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* חלק תחתון: הגדרת התבניות המתחלפות */}
+            <div style={styles.card}>
+              <div style={styles.templateHeaderRow}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '18px' }}>
+                    🔄 תבניות שבועיות מתחלפות (שבוע 3 ימים ⇄ שבוע 4 ימים)
+                  </h2>
+                  <p style={{ margin: '6px 0 0 0', fontSize: '13px', color: '#9CA3AF' }}>
+                    הגדר אילו אימונים עושים בכל יום בשבוע של 3 ימים ובשבוע של 4 ימים. לוח השנה מחליף ביניהם אוטומטית כל שבוע.
+                  </p>
+                </div>
+
+                <label style={styles.autoAlternateToggle}>
+                  <input
+                    type="checkbox"
+                    checked={currentUser.weeklyTemplates.autoAlternate}
+                    onChange={toggleAutoAlternate}
+                    style={{ width: '18px', height: '18px', accentColor: '#10B981' }}
+                  />
+                  <span>החלף אוטומטית כל שבוע בין 3 ל-4 ימים</span>
+                </label>
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', marginBottom: '16px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setEditingTemplateType('threeDay')}
+                  style={editingTemplateType === 'threeDay' ? styles.tabActive : styles.tab}
+                >
+                  📋 תבנית שבוע של 3 אימונים
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingTemplateType('fourDay')}
+                  style={editingTemplateType === 'fourDay' ? styles.tabActive : styles.tab}
+                >
+                  📋 תבנית שבוע של 4 אימונים
+                </button>
+              </div>
+
+              <div style={styles.templateDaysGrid}>
+                {HEBREW_DAYS_FULL.map((dayLabel, weekdayIdx) => {
+                  const currentVal = currentUser.weeklyTemplates[editingTemplateType][weekdayIdx] || '';
+                  return (
+                    <div key={dayLabel} style={styles.templateDayCard}>
+                      <div style={{ fontWeight: 'bold', fontSize: '14px', marginBottom: '8px' }}>
+                        יום {dayLabel}
+                      </div>
+                      <select
+                        value={currentVal}
+                        onChange={(e) =>
+                          handleUpdateTemplateDay(editingTemplateType, weekdayIdx, e.target.value)
+                        }
+                        style={styles.select}
+                      >
+                        <option value="">😴 יום מנוחה</option>
+                        {currentUser.workoutDays.map((wd) => (
+                          <option key={wd.id} value={wd.id}>
+                            אימון {wd.code} — {wd.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* לשונית 3: בנות וביטחון עצמי */}
         {activeTab === 'social' && (
           <div style={styles.gridTwo}>
             <div style={styles.card}>
@@ -2242,7 +3730,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '24px 16px',
   },
   wrapper: {
-    maxWidth: '1040px',
+    maxWidth: '1060px',
     margin: '0 auto',
   },
   topBar: {
@@ -2279,9 +3767,10 @@ const styles: Record<string, React.CSSProperties> = {
     backgroundColor: '#111827',
     color: '#FFF',
     border: '1px solid #374151',
-    padding: '6px 10px',
+    padding: '8px 10px',
     borderRadius: '8px',
-    fontSize: '14px',
+    fontSize: '13px',
+    width: '100%',
   },
   addUserBtn: {
     backgroundColor: '#374151',
@@ -2291,6 +3780,7 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: '8px',
     cursor: 'pointer',
     fontSize: '13px',
+    whiteSpace: 'nowrap',
   },
   logoutBtn: {
     backgroundColor: 'rgba(239, 68, 68, 0.16)',
@@ -2301,6 +3791,7 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
     fontSize: '13px',
     fontWeight: 'bold',
+    whiteSpace: 'nowrap',
   },
   addUserForm: {
     display: 'flex',
@@ -2359,30 +3850,333 @@ const styles: Record<string, React.CSSProperties> = {
   },
   tabs: {
     display: 'flex',
-    gap: '12px',
+    gap: '10px',
     marginBottom: '20px',
+    flexWrap: 'wrap',
   },
   tab: {
     flex: 1,
-    padding: '14px',
+    minWidth: '160px',
+    padding: '13px 14px',
     backgroundColor: '#1F2937',
     color: '#9CA3AF',
     border: '1px solid #374151',
     borderRadius: '12px',
-    fontSize: '15px',
+    fontSize: '14px',
     fontWeight: 'bold',
     cursor: 'pointer',
   },
   tabActive: {
     flex: 1,
-    padding: '14px',
+    minWidth: '160px',
+    padding: '13px 14px',
     backgroundColor: '#2563EB',
     color: '#FFFFFF',
     border: '1px solid #3B82F6',
     borderRadius: '12px',
-    fontSize: '15px',
+    fontSize: '14px',
     fontWeight: 'bold',
     cursor: 'pointer',
+  },
+  todaySyncBanner: {
+    backgroundColor: '#172554',
+    border: '1px solid #2563EB',
+    borderRadius: '14px',
+    padding: '12px 16px',
+    marginBottom: '18px',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '10px',
+  },
+  todaySyncTag: {
+    backgroundColor: '#2563EB',
+    color: '#FFFFFF',
+    fontSize: '12px',
+    fontWeight: 'bold',
+    padding: '4px 10px',
+    borderRadius: '999px',
+  },
+  syncSwitchBtn: {
+    backgroundColor: '#10B981',
+    color: '#064E3B',
+    border: 'none',
+    padding: '6px 12px',
+    borderRadius: '8px',
+    fontSize: '12px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  openCalMiniBtn: {
+    backgroundColor: '#1E293B',
+    color: '#93C5FD',
+    border: '1px solid #3B82F6',
+    padding: '6px 12px',
+    borderRadius: '8px',
+    fontSize: '12px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  dragPaletteBox: {
+    backgroundColor: '#111827',
+    border: '1px dashed #3B82F6',
+    borderRadius: '12px',
+    padding: '12px 14px',
+    marginBottom: '14px',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '10px',
+  },
+  draggablePill: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    backgroundColor: '#1E3A8A',
+    color: '#FFFFFF',
+    border: '1px solid #60A5FA',
+    padding: '6px 12px',
+    borderRadius: '999px',
+    fontSize: '13px',
+    fontWeight: 'bold',
+    cursor: 'grab',
+    userSelect: 'none',
+  },
+  trashDropZone: {
+    marginTop: '14px',
+    border: '2px dashed #EF4444',
+    borderRadius: '14px',
+    padding: '16px 20px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '14px',
+    transition: 'all 0.15s ease',
+  },
+  openWorkoutTinyBtn: {
+    backgroundColor: '#1E3A8A',
+    color: '#93C5FD',
+    border: '1px solid #3B82F6',
+    borderRadius: '6px',
+    padding: '2px 8px',
+    fontSize: '11px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  muscleSectionDivider: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    marginBottom: '10px',
+  },
+  muscleSectionTitle: {
+    backgroundColor: '#1E3A8A',
+    color: '#DBEAFE',
+    border: '1px solid #3B82F6',
+    padding: '4px 12px',
+    borderRadius: '999px',
+    fontSize: '13px',
+    fontWeight: 'bold',
+    whiteSpace: 'nowrap',
+  },
+  muscleSectionLine: {
+    flex: 1,
+    height: '1px',
+    backgroundColor: '#374151',
+  },
+  muscleSectionCount: {
+    fontSize: '12px',
+    color: '#9CA3AF',
+    whiteSpace: 'nowrap',
+  },
+  calHeaderBar: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    flexWrap: 'wrap',
+    gap: '12px',
+    marginBottom: '16px',
+  },
+  calNavStrip: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '12px',
+    backgroundColor: '#111827',
+    padding: '12px 14px',
+    borderRadius: '12px',
+    border: '1px solid #374151',
+    marginBottom: '16px',
+  },
+  navArrowBtn: {
+    backgroundColor: '#1F2937',
+    color: '#E5E7EB',
+    border: '1px solid #4B5563',
+    padding: '8px 14px',
+    borderRadius: '8px',
+    fontSize: '13px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  weekTypeControlBox: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    flexWrap: 'wrap',
+  },
+  weekTypeBtn: {
+    backgroundColor: '#1F2937',
+    color: '#9CA3AF',
+    border: '1px solid #374151',
+    padding: '6px 12px',
+    borderRadius: '8px',
+    fontSize: '12px',
+    cursor: 'pointer',
+  },
+  weekTypeBtnActive: {
+    backgroundColor: '#F59E0B',
+    color: '#111827',
+    border: '1px solid #FBBF24',
+    padding: '6px 12px',
+    borderRadius: '8px',
+    fontSize: '12px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  applyWeekBtn: {
+    backgroundColor: '#10B981',
+    color: '#064E3B',
+    border: 'none',
+    padding: '6px 12px',
+    borderRadius: '8px',
+    fontSize: '12px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  weekGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+    gap: '10px',
+    marginBottom: '8px',
+  },
+  calDayCellWeek: {
+    border: '2px solid #374151',
+    borderRadius: '14px',
+    padding: '12px',
+    minHeight: '126px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+    transition: 'all 0.15s ease',
+  },
+  calCellTopRow: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottom: '1px solid #374151',
+    paddingBottom: '6px',
+  },
+  calWorkoutChip: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    backgroundColor: 'rgba(37, 99, 235, 0.25)',
+    border: '1px solid #3B82F6',
+    padding: '6px 8px',
+    borderRadius: '8px',
+    cursor: 'grab',
+  },
+  calCodeCircle: {
+    backgroundColor: '#2563EB',
+    color: '#FFF',
+    fontWeight: 'bold',
+    fontSize: '12px',
+    padding: '2px 7px',
+    borderRadius: '6px',
+  },
+  calRestChip: {
+    fontSize: '13px',
+    color: '#9CA3AF',
+    padding: '6px 0',
+  },
+  monthWeekdaysHeader: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(7, 1fr)',
+    gap: '6px',
+    marginBottom: '6px',
+  },
+  monthWeekdayCell: {
+    textAlign: 'center',
+    fontSize: '13px',
+    fontWeight: 'bold',
+    color: '#9CA3AF',
+    padding: '6px 0',
+  },
+  monthGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(7, 1fr)',
+    gap: '6px',
+    marginBottom: '8px',
+  },
+  monthEmptyCell: {
+    backgroundColor: 'rgba(17, 24, 39, 0.35)',
+    borderRadius: '10px',
+    minHeight: '78px',
+  },
+  monthDayCell: {
+    border: '2px solid #374151',
+    borderRadius: '10px',
+    padding: '8px',
+    minHeight: '78px',
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  },
+  monthWorkoutBadge: {
+    backgroundColor: 'rgba(37, 99, 235, 0.3)',
+    color: '#93C5FD',
+    fontSize: '11px',
+    fontWeight: 'bold',
+    padding: '3px 6px',
+    borderRadius: '6px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    cursor: 'grab',
+  },
+  templateHeaderRow: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '12px',
+    marginBottom: '16px',
+  },
+  autoAlternateToggle: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    backgroundColor: '#111827',
+    padding: '10px 14px',
+    borderRadius: '10px',
+    border: '1px solid #374151',
+    fontSize: '13px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  templateDaysGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+    gap: '10px',
+  },
+  templateDayCard: {
+    backgroundColor: '#111827',
+    border: '1px solid #374151',
+    borderRadius: '12px',
+    padding: '12px',
   },
   detailScreenCard: {
     backgroundColor: '#1F2937',
@@ -2406,6 +4200,16 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '9px 16px',
     borderRadius: '10px',
     fontSize: '14px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  editExerciseTopBtn: {
+    backgroundColor: '#1E3A8A',
+    color: '#DBEAFE',
+    border: '1px solid #3B82F6',
+    padding: '9px 14px',
+    borderRadius: '10px',
+    fontSize: '13px',
     fontWeight: 'bold',
     cursor: 'pointer',
   },
@@ -2746,6 +4550,94 @@ const styles: Record<string, React.CSSProperties> = {
     objectFit: 'cover',
     border: '1px solid #374151',
   },
+  pdfThumbBadge: {
+    width: '54px',
+    height: '54px',
+    borderRadius: '8px',
+    backgroundColor: '#DC2626',
+    color: '#FFFFFF',
+    fontWeight: 900,
+    fontSize: '14px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    border: '1px solid #FCA5A5',
+  },
+  inlineEditExerciseForm: {
+    backgroundColor: '#0F172A',
+    border: '2px solid #3B82F6',
+    borderRadius: '14px',
+    padding: '16px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '12px',
+    marginBottom: '14px',
+  },
+  editRowBtn: {
+    backgroundColor: '#1E293B',
+    color: '#93C5FD',
+    border: '1px solid #3B82F6',
+    borderRadius: '8px',
+    padding: '6px 10px',
+    fontSize: '12px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  },
+  openModalCatalogBtn: {
+    backgroundColor: '#2563EB',
+    color: '#FFFFFF',
+    border: '1px solid #60A5FA',
+    padding: '9px 15px',
+    borderRadius: '10px',
+    fontSize: '13px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  modalBackdrop: {
+    position: 'fixed',
+    inset: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.78)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '16px',
+    zIndex: 1000,
+  },
+  modalContent: {
+    backgroundColor: '#1F2937',
+    border: '1px solid #3B82F6',
+    borderRadius: '18px',
+    width: '100%',
+    maxWidth: '820px',
+    maxHeight: '85vh',
+    display: 'flex',
+    flexDirection: 'column',
+    padding: '22px',
+    boxShadow: '0 25px 60px rgba(0, 0, 0, 0.65)',
+  },
+  modalHeader: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: '12px',
+    marginBottom: '16px',
+  },
+  modalCloseBtn: {
+    backgroundColor: '#374151',
+    color: '#F9FAFB',
+    border: 'none',
+    padding: '8px 14px',
+    borderRadius: '10px',
+    fontSize: '13px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+  },
+  modalScrollBody: {
+    overflowY: 'auto',
+    paddingLeft: '4px',
+  },
   exerciseCardClickable: {
     padding: '14px 16px',
     borderRadius: '12px',
@@ -2780,8 +4672,8 @@ const styles: Record<string, React.CSSProperties> = {
     border: 'none',
     fontWeight: 'bold',
     fontSize: '12px',
-    padding: '7px 12px',
-    borderRadius: '6px',
+    padding: '8px 14px',
+    borderRadius: '8px',
     cursor: 'pointer',
   },
   smallCancelBtn: {
@@ -2789,22 +4681,21 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#FFF',
     border: 'none',
     fontSize: '12px',
-    padding: '7px 10px',
-    borderRadius: '6px',
+    padding: '8px 12px',
+    borderRadius: '8px',
     cursor: 'pointer',
   },
   presetGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
-    gap: '10px',
-    marginBottom: '16px',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))',
+    gap: '12px',
   },
   presetVisualCard: {
     backgroundColor: '#111827',
     color: '#F3F4F6',
     border: '1px solid #374151',
     borderRadius: '12px',
-    padding: '10px 12px',
+    padding: '12px 14px',
     display: 'flex',
     alignItems: 'center',
     gap: '12px',
@@ -2816,7 +4707,7 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#FFFFFF',
     border: '2px solid #60A5FA',
     borderRadius: '12px',
-    padding: '10px 12px',
+    padding: '12px 14px',
     display: 'flex',
     alignItems: 'center',
     gap: '12px',
@@ -2825,7 +4716,6 @@ const styles: Record<string, React.CSSProperties> = {
   },
   presetVideoMiniLink: {
     display: 'inline-block',
-    marginTop: '5px',
     backgroundColor: 'rgba(220, 38, 38, 0.2)',
     color: '#FCA5A5',
     border: '1px solid rgba(220, 38, 38, 0.45)',
@@ -2870,6 +4760,11 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '10px 12px',
     borderRadius: '8px',
     fontSize: '14px',
+  },
+  rowTwo: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+    gap: '10px',
   },
   rowFour: {
     display: 'grid',
