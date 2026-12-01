@@ -1,66 +1,27 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { UserProfile } from './types/workout';
-import { AUTHORIZED_USERS, INITIAL_USERS, STORAGE_KEY } from './data/presets';
+import { INITIAL_USERS, STORAGE_KEY } from './data/presets';
 import { WorkoutsTab } from './components/WorkoutsTab';
 import { CalendarTab } from './components/CalendarTab';
 import { SocialTab } from './components/SocialTab';
+import { supabase } from './lib/supabase';
 import { styles } from './styles/appStyles';
 
+const SESSION_KEY = `${STORAGE_KEY}_cloud_session`;
+
 export default function App() {
-  const [users, setUsers] = useState<UserProfile[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // fallback
-    }
-    return INITIAL_USERS;
-  });
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [usernameInput, setUsernameInput] = useState('איתן');
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+  const [initializingSession, setInitializingSession] = useState(true);
 
-  const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(`${STORAGE_KEY}_active_user`);
-    } catch {
-      return null;
-    }
-  });
-
-  // טופס התחברות
-  const [loginName, setLoginName] = useState('איתן');
-  const [loginCode, setLoginCode] = useState('');
-  const [loginError, setLoginError] = useState('');
-
-  // הוספת פרופיל משתמש חדש בסרגל העליון
-  const [showAddUser, setShowAddUser] = useState(false);
-  const [newUserName, setNewUserName] = useState('');
-
-  // ניווט בין לשוניות
+  const [syncStatus, setSyncStatus] = useState<'synced' | 'saving' | 'error'>('synced');
   const [activeTab, setActiveTab] = useState<'workouts' | 'calendar' | 'social'>('workouts');
   const [selectedDayId, setSelectedDayId] = useState<string>('day-a');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(users));
-    } catch {
-      // ignore storage errors
-    }
-  }, [users]);
-
-  useEffect(() => {
-    try {
-      if (currentUserId) {
-        localStorage.setItem(`${STORAGE_KEY}_active_user`, currentUserId);
-      } else {
-        localStorage.removeItem(`${STORAGE_KEY}_active_user`);
-      }
-    } catch {
-      // ignore
-    }
-  }, [currentUserId]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -69,95 +30,268 @@ export default function App() {
     }, 3000);
   };
 
-  const currentUser = users.find((u) => u.id === currentUserId) || null;
+  const fetchUserFromCloud = useCallback(async (username: string) => {
+    const { data, error } = await supabase
+      .from('user_accounts')
+      .select('profile')
+      .eq('username', username)
+      .maybeSingle();
 
+    if (!error && data?.profile) {
+      setCurrentUser(data.profile as UserProfile);
+      setSyncStatus('synced');
+    }
+  }, []);
+
+  // טעינה אוטומטית של המשתמש המחובר בפתיחת האפליקציה
+  useEffect(() => {
+    const restoreSession = async () => {
+      try {
+        const savedUsername = localStorage.getItem(SESSION_KEY);
+        if (savedUsername) {
+          await fetchUserFromCloud(savedUsername);
+        }
+      } catch {
+        // ignore
+      } finally {
+        setInitializingSession(false);
+      }
+    };
+    restoreSession();
+  }, [fetchUserFromCloud]);
+
+  // סנכרון אוטומטי כשחוזרים לאפליקציה בטלפון מהרקע
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && currentUser?.name) {
+        fetchUserFromCloud(currentUser.name);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [currentUser?.name, fetchUserFromCloud]);
+
+  // שמירת כל שינוי בענן בזמן אמת
   const updateCurrentUser = (updater: (user: UserProfile) => UserProfile) => {
-    if (!currentUserId) return;
-    setUsers((prev) => prev.map((u) => (u.id === currentUserId ? updater(u) : u)));
+    setCurrentUser((prev) => {
+      if (!prev) return null;
+      const updated = updater(prev);
+      setSyncStatus('saving');
+
+      supabase
+        .from('user_accounts')
+        .update({
+          profile: updated,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('username', updated.name)
+        .then(({ error }) => {
+          setSyncStatus(error ? 'error' : 'synced');
+        });
+
+      return updated;
+    });
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = loginName.trim();
-    const validPass = AUTHORIZED_USERS[trimmed];
-    if (validPass && validPass === loginCode.trim()) {
-      const existing = users.find((u) => u.name === trimmed);
-      if (existing) {
-        setCurrentUserId(existing.id);
-      } else {
-        const created: UserProfile = {
+    const trimmedName = usernameInput.trim();
+    const trimmedCode = passcodeInput.trim();
+
+    if (!trimmedName || !trimmedCode) {
+      setAuthError('יש למלא שם משתמש וקוד כניסה');
+      return;
+    }
+
+    setAuthLoading(true);
+    setAuthError('');
+
+    try {
+      const { data: existing, error: fetchError } = await supabase
+        .from('user_accounts')
+        .select('username, passcode, profile')
+        .eq('username', trimmedName)
+        .maybeSingle();
+
+      if (fetchError) {
+        setAuthError('שגיאת חיבור לענן. ודא שהרצת את פקודת ה-SQL ב-Supabase.');
+        setAuthLoading(false);
+        return;
+      }
+
+      if (authMode === 'register') {
+        if (existing) {
+          setAuthError('שם המשתמש הזה כבר קיים. בחר שם אחר או עבור להתחברות.');
+          setAuthLoading(false);
+          return;
+        }
+
+        const newProfile: UserProfile = {
           ...INITIAL_USERS[0],
           id: `user-${Date.now()}`,
-          name: trimmed,
+          name: trimmedName,
+          strengthXp: 0,
+          charismaXp: 0,
         };
-        setUsers((prev) => [...prev, created]);
-        setCurrentUserId(created.id);
+
+        const { error: insertError } = await supabase.from('user_accounts').insert({
+          username: trimmedName,
+          passcode: trimmedCode,
+          profile: newProfile,
+        });
+
+        if (insertError) {
+          setAuthError('לא ניתן ליצור משתמש כרגע, נסה שוב.');
+          setAuthLoading(false);
+          return;
+        }
+
+        localStorage.setItem(SESSION_KEY, trimmedName);
+        setCurrentUser(newProfile);
+        showToast(`ברוך הבא ${trimmedName}! החשבון נשמר בענן.`);
+      } else {
+        // התחברות למשתמש קיים
+        if (existing) {
+          if (existing.passcode !== trimmedCode) {
+            setAuthError('קוד הכניסה שגוי');
+            setAuthLoading(false);
+            return;
+          }
+          localStorage.setItem(SESSION_KEY, trimmedName);
+          setCurrentUser(existing.profile as UserProfile);
+        } else if (trimmedName === 'איתן' && trimmedCode === '1234') {
+          // יצירה אוטומטית ראשונית של המשתמש איתן בענן
+          const seedProfile: UserProfile = {
+            ...INITIAL_USERS[0],
+            name: 'איתן',
+          };
+          await supabase.from('user_accounts').insert({
+            username: 'איתן',
+            passcode: '1234',
+            profile: seedProfile,
+          });
+          localStorage.setItem(SESSION_KEY, 'איתן');
+          setCurrentUser(seedProfile);
+        } else {
+          setAuthError('המשתמש לא נמצא. לחץ למעלה על "הרשמה חדשה" כדי לפתוח חשבון.');
+        }
       }
-      setLoginError('');
-    } else {
-      setLoginError('שם משתמש או קוד כניסה שגויים (נסה: איתן / 1234)');
+    } catch {
+      setAuthError('אירעה שגיאה בהתחברות לענן');
+    } finally {
+      setAuthLoading(false);
     }
   };
 
-  const handleCreateUser = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newUserName.trim()) return;
-    const created: UserProfile = {
-      ...INITIAL_USERS[0],
-      id: `user-${Date.now()}`,
-      name: newUserName.trim(),
-      strengthXp: 0,
-      charismaXp: 0,
-    };
-    setUsers((prev) => [...prev, created]);
-    setCurrentUserId(created.id);
-    setNewUserName('');
-    setShowAddUser(false);
-    showToast(`פרופיל חדש נוצר עבור ${created.name}`);
+  const handleLogout = () => {
+    localStorage.removeItem(SESSION_KEY);
+    setCurrentUser(null);
+    setPasscodeInput('');
   };
 
-  // מסך התחברות
+  if (initializingSession) {
+    return (
+      <div style={styles.loginPage}>
+        <div style={{ color: '#93C5FD', fontSize: '18px', fontWeight: 'bold' }}>
+          טוען נתונים מהענן... ☁️
+        </div>
+      </div>
+    );
+  }
+
+  // מסך התחברות והרשמה למספר משתמשים
   if (!currentUser) {
     return (
       <div style={styles.loginPage}>
-        <form onSubmit={handleLogin} style={styles.loginCard}>
-          <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-            <span style={styles.badge}>APEX GYM & SOCIAL</span>
-            <h1 style={{ margin: '10px 0 4px 0', fontSize: '26px' }}>התחברות למערכת</h1>
+        <form onSubmit={handleAuthSubmit} style={styles.loginCard}>
+          <div style={{ textAlign: 'center', marginBottom: '18px' }}>
+            <span style={styles.badge}>APEX GYM & SOCIAL • CLOUD</span>
+            <h1 style={{ margin: '10px 0 4px 0', fontSize: '25px' }}>
+              {authMode === 'login' ? 'התחברות לחשבון' : 'פתיחת משתמש חדש'}
+            </h1>
             <p style={{ margin: 0, fontSize: '13px', color: '#9CA3AF' }}>
-              הזן שם משתמש וקוד אישי כדי להיכנס
+              כל הנתונים נשמרים בענן ומסתנכרנים בין הטלפון למחשב
             </p>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setAuthError('');
+              }}
+              style={{
+                flex: 1,
+                padding: '10px',
+                borderRadius: '10px',
+                border: '1px solid',
+                borderColor: authMode === 'login' ? '#3B82F6' : '#374151',
+                backgroundColor: authMode === 'login' ? '#1D4ED8' : '#111827',
+                color: '#FFFFFF',
+                fontWeight: 'bold',
+                cursor: 'pointer',
+              }}
+            >
+              התחברות
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('register');
+                setUsernameInput('');
+                setPasscodeInput('');
+                setAuthError('');
+              }}
+              style={{
+                flex: 1,
+                padding: '10px',
+                borderRadius: '10px',
+                border: '1px solid',
+                borderColor: authMode === 'register' ? '#10B981' : '#374151',
+                backgroundColor: authMode === 'register' ? '#047857' : '#111827',
+                color: '#FFFFFF',
+                fontWeight: 'bold',
+                cursor: 'pointer',
+              }}
+            >
+              + הרשמה חדשה
+            </button>
           </div>
 
           <div style={styles.form}>
             <div>
-              <label style={styles.label}>שם משתמש</label>
+              <label style={styles.label}>שם משתמש (אפשר גם בעברית)</label>
               <input
                 type="text"
-                value={loginName}
-                onChange={(e) => setLoginName(e.target.value)}
+                placeholder="לדוגמה: איתן"
+                value={usernameInput}
+                onChange={(e) => setUsernameInput(e.target.value)}
                 style={styles.input}
                 required
               />
             </div>
 
             <div>
-              <label style={styles.label}>קוד כניסה</label>
+              <label style={styles.label}>קוד כניסה / סיסמה אישית</label>
               <input
                 type="password"
-                inputMode="numeric"
-                placeholder="1234"
-                value={loginCode}
-                onChange={(e) => setLoginCode(e.target.value)}
+                placeholder="בחר קוד אישי"
+                value={passcodeInput}
+                onChange={(e) => setPasscodeInput(e.target.value)}
                 style={styles.input}
                 required
               />
             </div>
 
-            {loginError && <div style={styles.loginErrorBox}>{loginError}</div>}
+            {authError && <div style={styles.loginErrorBox}>{authError}</div>}
 
-            <button type="submit" style={styles.loginSubmitBtn}>
-              כניסה לאפליקציה
+            <button type="submit" disabled={authLoading} style={styles.loginSubmitBtn}>
+              {authLoading
+                ? 'מתחבר לענן...'
+                : authMode === 'login'
+                  ? 'כניסה לאפליקציה'
+                  : 'צור חשבון והיכנס'}
             </button>
           </div>
         </form>
@@ -182,52 +316,60 @@ export default function App() {
           </div>
 
           <div style={styles.userSection}>
-            <select
-              value={currentUser.id}
-              onChange={(e) => setCurrentUserId(e.target.value)}
-              style={{ ...styles.select, width: 'auto', minWidth: '120px' }}
+            <span
+              style={{
+                fontSize: '12px',
+                padding: '6px 10px',
+                borderRadius: '999px',
+                backgroundColor: '#111827',
+                border: '1px solid #374151',
+                color:
+                  syncStatus === 'error'
+                    ? '#F87171'
+                    : syncStatus === 'saving'
+                      ? '#FBBF24'
+                      : '#34D399',
+              }}
             >
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
+              {syncStatus === 'error'
+                ? '⚠️ שגיאת סנכרון'
+                : syncStatus === 'saving'
+                  ? '⏳ שומר בענן...'
+                  : '☁️ מסונכרן לענן'}
+            </span>
 
             <button
-              onClick={() => setShowAddUser((prev) => !prev)}
-              style={styles.addUserBtn}
+              onClick={() => {
+                fetchUserFromCloud(currentUser.name);
+                showToast('הנתונים רועננו מהענן');
+              }}
+              style={{
+                padding: '8px 10px',
+                borderRadius: '10px',
+                border: '1px solid #374151',
+                backgroundColor: '#1F2937',
+                color: '#E5E7EB',
+                fontSize: '12px',
+                cursor: 'pointer',
+              }}
+              title="רענן נתונים ממכשיר אחר"
             >
-              + משתמש
+              🔄 רענן
             </button>
 
-            <button onClick={() => setCurrentUserId(null)} style={styles.logoutBtn}>
+            <button onClick={handleLogout} style={styles.logoutBtn}>
               התנתק
             </button>
           </div>
         </header>
 
-        {showAddUser && (
-          <form onSubmit={handleCreateUser} style={styles.addUserForm}>
-            <input
-              type="text"
-              placeholder="שם המשתמש החדש..."
-              value={newUserName}
-              onChange={(e) => setNewUserName(e.target.value)}
-              style={styles.input}
-              required
-            />
-            <button type="submit" style={styles.primaryBtn}>
-              צור פרופיל
-            </button>
-          </form>
-        )}
-
         {/* כרטיס רמה ו-XP */}
         <section style={styles.statsCard}>
           <div style={styles.statsHeader}>
             <span style={{ fontWeight: 'bold', fontSize: '15px' }}>התקדמות כללית</span>
-            <span style={styles.levelBadge}>רמה {level} ({xpInCurrentLevel}/200 XP)</span>
+            <span style={styles.levelBadge}>
+              רמה {level} ({xpInCurrentLevel}/200 XP)
+            </span>
           </div>
 
           <div style={styles.progressTrack}>
