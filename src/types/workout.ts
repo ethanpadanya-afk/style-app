@@ -44,6 +44,10 @@ export interface WeeklyTemplates {
   anchorWeekStart: string;
   anchorWeekType: 'threeDay' | 'fourDay';
   autoAlternate: boolean;
+  weekACount?: number;
+  weekBCount?: number;
+  weeklyTargets?: Record<string, number>;
+  weekModes?: Record<string, 'threeDay' | 'fourDay' | 'custom'>;
 }
 
 export interface UserProfile {

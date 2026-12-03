@@ -11,6 +11,8 @@ const SESSION_KEY = `${STORAGE_KEY}_cloud_session`;
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [undoHistory, setUndoHistory] = useState<UserProfile[]>([]);
+  const [redoHistory, setRedoHistory] = useState<UserProfile[]>([]);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [usernameInput, setUsernameInput] = useState('איתן');
   const [passcodeInput, setPasscodeInput] = useState('');
@@ -71,10 +73,12 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [currentUser?.name, fetchUserFromCloud]);
 
-  // שמירת כל שינוי בענן בזמן אמת
+  // שמירת כל שינוי בענן בזמן אמת + שמירת היסטוריה ל-Undo/Redo
   const updateCurrentUser = (updater: (user: UserProfile) => UserProfile) => {
     setCurrentUser((prev) => {
       if (!prev) return null;
+      setUndoHistory((history) => [...history.slice(-19), prev]);
+      setRedoHistory([]);
       const updated = updater(prev);
       setSyncStatus('saving');
 
@@ -91,6 +95,52 @@ export default function App() {
 
       return updated;
     });
+  };
+
+  // ביטול הפעולה האחרונה (Undo)
+  const handleUndo = () => {
+    if (undoHistory.length === 0 || !currentUser) return;
+    const previousState = undoHistory[undoHistory.length - 1];
+    setUndoHistory((history) => history.slice(0, -1));
+    setRedoHistory((history) => [...history.slice(-19), currentUser]);
+    setCurrentUser(previousState);
+    setSyncStatus('saving');
+
+    supabase
+      .from('user_accounts')
+      .update({
+        profile: previousState,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('username', previousState.name)
+      .then(({ error }) => {
+        setSyncStatus(error ? 'error' : 'synced');
+      });
+
+    showToast('↩️ הפעולה האחרונה בוטלה');
+  };
+
+  // שחזור הפעולה שבוטלה קדימה (Redo)
+  const handleRedo = () => {
+    if (redoHistory.length === 0 || !currentUser) return;
+    const nextState = redoHistory[redoHistory.length - 1];
+    setRedoHistory((history) => history.slice(0, -1));
+    setUndoHistory((history) => [...history.slice(-19), currentUser]);
+    setCurrentUser(nextState);
+    setSyncStatus('saving');
+
+    supabase
+      .from('user_accounts')
+      .update({
+        profile: nextState,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('username', nextState.name)
+      .then(({ error }) => {
+        setSyncStatus(error ? 'error' : 'synced');
+      });
+
+    showToast('↪️ הפעולה שוחזרה קדימה');
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -147,6 +197,8 @@ export default function App() {
         }
 
         localStorage.setItem(SESSION_KEY, trimmedName);
+        setUndoHistory([]);
+        setRedoHistory([]);
         setCurrentUser(newProfile);
         showToast(`ברוך הבא ${trimmedName}! החשבון נשמר בענן.`);
       } else {
@@ -158,6 +210,8 @@ export default function App() {
             return;
           }
           localStorage.setItem(SESSION_KEY, trimmedName);
+          setUndoHistory([]);
+          setRedoHistory([]);
           setCurrentUser(existing.profile as UserProfile);
         } else if (trimmedName === 'איתן' && trimmedCode === '1234') {
           // יצירה אוטומטית ראשונית של המשתמש איתן בענן
@@ -171,6 +225,8 @@ export default function App() {
             profile: seedProfile,
           });
           localStorage.setItem(SESSION_KEY, 'איתן');
+          setUndoHistory([]);
+          setRedoHistory([]);
           setCurrentUser(seedProfile);
         } else {
           setAuthError('המשתמש לא נמצא. לחץ למעלה על "הרשמה חדשה" כדי לפתוח חשבון.');
@@ -185,6 +241,8 @@ export default function App() {
 
   const handleLogout = () => {
     localStorage.removeItem(SESSION_KEY);
+    setUndoHistory([]);
+    setRedoHistory([]);
     setCurrentUser(null);
     setPasscodeInput('');
   };
@@ -337,6 +395,42 @@ export default function App() {
                   ? '⏳ שומר בענן...'
                   : '☁️ מסונכרן לענן'}
             </span>
+
+            <button
+              onClick={handleUndo}
+              disabled={undoHistory.length === 0}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '10px',
+                border: '1px solid #374151',
+                backgroundColor: undoHistory.length > 0 ? '#1E293B' : '#111827',
+                color: undoHistory.length > 0 ? '#F9FAFB' : '#6B7280',
+                fontWeight: 'bold',
+                fontSize: '12px',
+                cursor: undoHistory.length > 0 ? 'pointer' : 'not-allowed',
+              }}
+              title="בטל את הפעולה האחרונה"
+            >
+              ↩️ חזור אחורה
+            </button>
+
+            <button
+              onClick={handleRedo}
+              disabled={redoHistory.length === 0}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '10px',
+                border: '1px solid #374151',
+                backgroundColor: redoHistory.length > 0 ? '#1E293B' : '#111827',
+                color: redoHistory.length > 0 ? '#F9FAFB' : '#6B7280',
+                fontWeight: 'bold',
+                fontSize: '12px',
+                cursor: redoHistory.length > 0 ? 'pointer' : 'not-allowed',
+              }}
+              title="שחזר פעולה שבוטלה קדימה"
+            >
+              ↪️ חזור קדימה
+            </button>
 
             <button
               onClick={() => {
