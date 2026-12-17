@@ -1,0 +1,17 @@
+{
+    "short_name": "APEX",
+    "name": "APEX - Thought Creates Reality",
+    "icons": [
+        {
+            "src": "/icon-512.jpeg",
+            "type": "image/jpeg",
+            "sizes": "512x512",
+            "purpose": "any"
+        }
+    ],
+    "start_url": "/",
+    "display": "standalone",
+    "theme_color": "#111827",
+    "background_color": "#111827",
+    "orientation": "portrait"
+}
