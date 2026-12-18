@@ -1,17 +1,24 @@
 {
-    "short_name": "APEX",
-    "name": "APEX - Thought Creates Reality",
-    "icons": [
-        {
-            "src": "/icon-512.jpeg",
-            "type": "image/jpeg",
-            "sizes": "512x512",
-            "purpose": "any"
-        }
-    ],
-    "start_url": "/",
-    "display": "standalone",
-    "theme_color": "#111827",
-    "background_color": "#111827",
-    "orientation": "portrait"
+  "short_name": "APEX",
+  "name": "APEX - Thought Creates Reality",
+  "description": "APEX - Thought Creates Reality",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#111827",
+  "background_color": "#111827",
+  "orientation": "portrait"
 }
